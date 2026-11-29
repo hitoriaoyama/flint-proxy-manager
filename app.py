@@ -1,0 +1,2415 @@
+from __future__ import annotations
+
+import base64
+import ctypes
+import hashlib
+import ipaddress
+import json
+import os
+import posixpath
+import re
+import shlex
+import socket
+import stat
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import uuid
+import router_backup
+import routing_recovery
+from ctypes import wintypes
+from datetime import datetime, timezone
+from tkinter import filedialog, messagebox, simpledialog, ttk
+from types import SimpleNamespace
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.request import Request, urlopen
+
+try:
+    import paramiko
+except ImportError as exc:
+    paramiko = None
+    SSH_IMPORT_ERROR = str(exc)
+
+
+APP_NAME = "Flint Proxy Manager"
+SUBSCRIPTION_STORE_NAME = "subscriptions.dpapi"
+ROUTER_PASSWORD_STORE_NAME = "router-password.dpapi"
+DISCORD_CONFIG_PATH = "/etc/xray_discord/config.json"
+GENERAL_CONFIG_PATH = "/etc/xray_manual/config.json"
+DNSMASQ_PATH = "/etc/dnsmasq.conf"
+DOMAIN_BEGIN = "# BEGIN FLINT PROXY MANAGER"
+DOMAIN_END = "# END FLINT PROXY MANAGER"
+AI_IPSET_SUFFIX = "/ai_proxy"
+HAPP_LINK_RE = re.compile(r"(?:vless|vmess|trojan|shadowsocks|ss|hysteria2|hy2|socks5?)://[^\s\"']+", re.I)
+
+
+class SubscriptionVault:
+    """Store subscription URLs and cached profiles encrypted with Windows DPAPI."""
+    MAGIC = b"FPM1"
+
+    @staticmethod
+    def _crypt(data: bytes, protect: bool) -> bytes:
+        if os.name != "nt":
+            raise RuntimeError("Зашифрованное локальное хранилище подписок доступно только в Windows.")
+
+        class DataBlob(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        source = ctypes.create_string_buffer(data)
+        source_blob = DataBlob(len(data), ctypes.cast(source, ctypes.POINTER(ctypes.c_byte)))
+        output_blob = DataBlob()
+        crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        if protect:
+            func = crypt32.CryptProtectData
+            func.argtypes = [ctypes.POINTER(DataBlob), wintypes.LPCWSTR, ctypes.POINTER(DataBlob), ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DataBlob)]
+            func.restype = wintypes.BOOL
+            ok = func(ctypes.byref(source_blob), "Flint Proxy Manager subscriptions", None, None, None, 0x1, ctypes.byref(output_blob))
+        else:
+            func = crypt32.CryptUnprotectData
+            func.argtypes = [ctypes.POINTER(DataBlob), ctypes.POINTER(wintypes.LPWSTR), ctypes.POINTER(DataBlob), ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DataBlob)]
+            func.restype = wintypes.BOOL
+            ok = func(ctypes.byref(source_blob), None, None, None, None, 0x1, ctypes.byref(output_blob))
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.string_at(output_blob.pbData, output_blob.cbData)
+        finally:
+            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+            kernel32.LocalFree.restype = ctypes.c_void_p
+            kernel32.LocalFree(ctypes.cast(output_blob.pbData, ctypes.c_void_p))
+
+    @classmethod
+    def path(cls) -> str:
+        appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+        folder = os.path.join(appdata, "FlintProxyManager")
+        os.makedirs(folder, exist_ok=True)
+        return os.path.join(folder, SUBSCRIPTION_STORE_NAME)
+
+    @classmethod
+    def load(cls) -> list[dict]:
+        path = cls.path()
+        if not os.path.exists(path):
+            return []
+        with open(path, "rb") as file:
+            contents = file.read()
+        if not contents.startswith(cls.MAGIC):
+            raise RuntimeError("Локальный файл подписок имеет неизвестный формат.")
+        data = json.loads(cls._crypt(contents[len(cls.MAGIC):], False).decode("utf-8"))
+        if not isinstance(data, list):
+            raise RuntimeError("Локальное хранилище подписок повреждено.")
+        return data
+
+    @classmethod
+    def save(cls, subscriptions: list[dict]) -> None:
+        path = cls.path()
+        encoded = cls.MAGIC + cls._crypt(json.dumps(subscriptions, ensure_ascii=False).encode("utf-8"), True)
+        temporary = path + ".new"
+        with open(temporary, "wb") as file:
+            file.write(encoded)
+        os.replace(temporary, path)
+
+
+class RouterPasswordVault:
+    MAGIC = b"FPP1"
+
+    @classmethod
+    def path(cls) -> str:
+        folder = os.path.dirname(SubscriptionVault.path())
+        return os.path.join(folder, ROUTER_PASSWORD_STORE_NAME)
+
+    @classmethod
+    def load(cls) -> str | None:
+        path = cls.path()
+        if not os.path.isfile(path):
+            return None
+        with open(path, "rb") as file:
+            stored = file.read()
+        if not stored.startswith(cls.MAGIC):
+            raise RuntimeError("Файл сохранённого пароля имеет неизвестный формат.")
+        return SubscriptionVault._crypt(stored[len(cls.MAGIC):], False).decode("utf-8")
+
+    @classmethod
+    def save(cls, password: str) -> None:
+        if not password:
+            raise ValueError("Поле пароля пустое.")
+        path = cls.path()
+        temporary = path + ".new"
+        stored = cls.MAGIC + SubscriptionVault._crypt(password.encode("utf-8"), True)
+        with open(temporary, "wb") as file:
+            file.write(stored)
+        os.replace(temporary, path)
+
+    @classmethod
+    def delete(cls) -> None:
+        path = cls.path()
+        if os.path.exists(path):
+            os.remove(path)
+
+
+class RouterSSH:
+    def __init__(self, host: str, username: str, password: str, port: int = 22):
+        if paramiko is None:
+            if getattr(sys, "frozen", False):
+                raise RuntimeError(f"Не удалось загрузить SSH-компонент приложения: {SSH_IMPORT_ERROR}")
+            raise RuntimeError("Не установлен Paramiko. Выполни: py -3 -m pip install -r requirements.txt")
+        self.host = host
+        self.username = username
+        self.port = port
+        self.transport = paramiko.Transport((host, port))
+        self.transport.banner_timeout = 12
+        self.transport.auth_timeout = 12
+        try:
+            self.transport.start_client(timeout=12)
+            key = self.transport.get_remote_server_key()
+            self._verify_host_key(key)
+            self.transport.auth_password(username, password, fallback=False)
+            if self.transport.is_authenticated():
+                return
+        except Exception:
+            self.close()
+            raise
+        self.close()
+        raise RuntimeError("Роутер не принял логин или пароль.")
+
+    def _known_hosts_path(self) -> str:
+        return os.path.join(os.path.expanduser("~"), ".ssh", "known_hosts")
+
+    def _verify_host_key(self, key) -> None:
+        known_file = self._known_hosts_path()
+        known = paramiko.HostKeys()
+        if os.path.isfile(known_file):
+            try:
+                known.load(known_file)
+            except Exception as exc:
+                raise RuntimeError(f"Не удалось прочитать SSH known_hosts: {exc}") from exc
+        lookup_host = self.host if self.port == 22 else f"[{self.host}]:{self.port}"
+        entry = known.lookup(lookup_host)
+        if entry:
+            trusted = entry.get(key.get_name())
+            if trusted is not None and trusted == key:
+                return
+            raise RuntimeError("SSH-ключ роутера изменился. Подключение остановлено; проверь ключ роутера вручную.")
+
+        fingerprint = base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode("ascii").rstrip("=")
+        accepted = messagebox.askyesno(
+            "Проверка SSH-ключа",
+            f"Для этого роутера ещё нет сохранённого SSH-ключа.\n\n"
+            f"Адрес: {lookup_host}\nАлгоритм: {key.get_name()}\nSHA-256: {fingerprint}\n\n"
+            "Если это твой Flint 2 и адрес верный, сохранить этот ключ?",
+        )
+        if not accepted:
+            raise RuntimeError("Подключение отменено: SSH-ключ не подтверждён.")
+        os.makedirs(os.path.dirname(known_file), exist_ok=True)
+        known.add(lookup_host, key.get_name(), key)
+        known.save(known_file)
+
+    def run(self, command: str, timeout: int = 25) -> tuple[int, str, str]:
+        if not self.transport or not self.transport.is_active():
+            raise RuntimeError("SSH-соединение закрыто. Подключись к роутеру заново.")
+        channel = self.transport.open_session(timeout=timeout)
+        channel.settimeout(timeout)
+        channel.exec_command(command)
+        stdout = bytearray()
+        stderr = bytearray()
+        deadline = time.monotonic() + timeout
+        while not channel.exit_status_ready():
+            if time.monotonic() > deadline:
+                channel.close()
+                raise TimeoutError("Роутер не ответил вовремя.")
+            if channel.recv_ready():
+                stdout.extend(channel.recv(65536))
+            if channel.recv_stderr_ready():
+                stderr.extend(channel.recv_stderr(65536))
+            time.sleep(0.03)
+        while channel.recv_ready():
+            stdout.extend(channel.recv(65536))
+        while channel.recv_stderr_ready():
+            stderr.extend(channel.recv_stderr(65536))
+        status = channel.recv_exit_status()
+        channel.close()
+        return status, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
+
+    def run_with_input(self, command: str, data: bytes, timeout: int = 30) -> tuple[int, str, str]:
+        if not self.transport or not self.transport.is_active():
+            raise RuntimeError("SSH-соединение закрыто. Подключись к роутеру заново.")
+        channel = self.transport.open_session(timeout=timeout)
+        channel.settimeout(timeout)
+        channel.exec_command(command)
+        try:
+            channel.sendall(data)
+            channel.shutdown_write()
+            deadline = time.monotonic() + timeout
+            stdout = bytearray()
+            stderr = bytearray()
+            while not channel.exit_status_ready():
+                if time.monotonic() > deadline:
+                    raise TimeoutError("Роутер не ответил вовремя.")
+                if channel.recv_ready():
+                    stdout.extend(channel.recv(65536))
+                if channel.recv_stderr_ready():
+                    stderr.extend(channel.recv_stderr(65536))
+                time.sleep(0.03)
+            while channel.recv_ready():
+                stdout.extend(channel.recv(65536))
+            while channel.recv_stderr_ready():
+                stderr.extend(channel.recv_stderr(65536))
+            status = channel.recv_exit_status()
+            return status, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
+        finally:
+            channel.close()
+
+    def write_temp(self, filename: str, content: str) -> None:
+        # Filenames are selected only by this app; profile text is sent on stdin, never in a shell command.
+        allowed = {"discord.json", "general.json", "dnsmasq.conf", "hysteria.yaml", "probe.json", "probe.yaml"}
+        if filename not in allowed:
+            raise ValueError("Недопустимое имя временного файла.")
+        channel = self.transport.open_session(timeout=15)
+        channel.exec_command(f"umask 077; cat > /tmp/flint-proxy-manager-{filename}")
+        channel.sendall(content.encode("utf-8"))
+        channel.shutdown_write()
+        deadline = time.monotonic() + 20
+        while not channel.exit_status_ready():
+            if time.monotonic() > deadline:
+                channel.close()
+                raise TimeoutError("Не удалось передать файл на роутер.")
+            time.sleep(0.03)
+        status = channel.recv_exit_status()
+        channel.close()
+        if status != 0:
+            raise RuntimeError("Роутер не сохранил временный файл.")
+
+    def read_file(self, path: str) -> str:
+        allowed = {DNSMASQ_PATH, "/opt/proxy-rules/current_engine", "/etc/hysteria/config.yaml"}
+        if path not in allowed:
+            raise ValueError("Недопустимый путь.")
+        status, out, err = self.run(f"cat {path}")
+        if status:
+            raise RuntimeError(err.strip() or f"Не удалось прочитать {path}")
+        return out
+
+    def list_directory(self, path: str) -> list:
+        quoted = shlex.quote(path.rstrip("/") or "/")
+        command = (
+            f"[ -d {quoted} ] && [ -r {quoted} ] && [ -x {quoted} ] || exit 1; "
+            f"for entry in {quoted}/* {quoted}/.[!.]* {quoted}/..?*; do "
+            "[ -e \"$entry\" ] || [ -L \"$entry\" ] || continue; "
+            "name=${entry##*/}; "
+            "if [ -d \"$entry\" ]; then kind=d; elif [ -f \"$entry\" ]; then kind=f; elif [ -L \"$entry\" ]; then kind=l; else continue; fi; "
+            "details=$(ls -Lldn \"$entry\" 2>/dev/null); "
+            "set -f; set -- $details; set +f; mode=$1; size=$5; "
+            "[ -n \"$mode\" ] || mode=----------; "
+            "printf '%s\\t%s\\t%s\\t%s\\n' \"$kind\" \"${size:-0}\" \"$mode\" \"$name\"; "
+            "done"
+        )
+        status, out, err = self.run(command)
+        if status:
+            raise RuntimeError(err.strip() or out.strip() or f"Не удалось прочитать каталог {path}")
+        entries = []
+        for line in out.splitlines():
+            parts = line.split("\t", 3)
+            if len(parts) != 4:
+                continue
+            kind, size, mode, name = parts
+            try:
+                file_size = int(size)
+            except ValueError:
+                file_size = 0
+            file_mode = self._mode_from_ls(mode, kind)
+            entries.append(SimpleNamespace(filename=name, st_mode=file_mode, st_size=file_size))
+        return sorted(entries, key=lambda item: (not stat.S_ISDIR(item.st_mode), item.filename.lower()))
+
+    @staticmethod
+    def _mode_from_ls(details: str, kind: str = "f") -> int:
+        permissions = details[:10]
+        type_bits = stat.S_IFDIR if kind == "d" else stat.S_IFLNK if kind == "l" else stat.S_IFREG
+        if len(permissions) < 10:
+            return type_bits | 0o644
+        mode = 0
+        for index, positions in enumerate(((1, 2, 3), (4, 5, 6), (7, 8, 9))):
+            read_bit, write_bit, execute_bit = ((0o400, 0o200, 0o100), (0o040, 0o020, 0o010), (0o004, 0o002, 0o001))[index]
+            if permissions[positions[0]] == "r":
+                mode |= read_bit
+            if permissions[positions[1]] == "w":
+                mode |= write_bit
+            execute_char = permissions[positions[2]]
+            if execute_char in "xst":
+                mode |= execute_bit
+            if index == 0 and execute_char in "sS":
+                mode |= 0o4000
+            elif index == 1 and execute_char in "sS":
+                mode |= 0o2000
+            elif index == 2 and execute_char in "tT":
+                mode |= 0o1000
+        return type_bits | mode
+
+    def resolve_file_path(self, path: str) -> str:
+        status, out, err = self.run(f"readlink -f {shlex.quote(path)}")
+        resolved = out.strip()
+        if status or not resolved.startswith("/"):
+            raise RuntimeError(err.strip() or out.strip() or f"Не удалось определить полный путь к {path}")
+        return resolved
+
+    def read_text_file(self, path: str, max_bytes: int = 2_000_000) -> tuple[str, int]:
+        quoted = shlex.quote(path)
+        status, out, err = self.run(f"wc -c < {quoted}; ls -ldn {quoted}")
+        if status:
+            raise RuntimeError(err.strip() or out.strip() or f"Не удалось получить сведения о файле {path}")
+        lines = out.splitlines()
+        if len(lines) < 2:
+            raise RuntimeError("Роутер не вернул размер и права файла.")
+        try:
+            size = int(lines[0].strip())
+        except ValueError as exc:
+            raise RuntimeError("Не удалось разобрать сведения о файле от роутера.") from exc
+        mode = self._mode_from_ls(lines[1].split()[0] if lines[1].split() else "")
+        if size > max_bytes:
+            raise ValueError(f"Файл слишком большой для текстового редактора ({size:,} байт). Лимит — {max_bytes:,} байт.")
+        status, encoded, err = self.run(f"base64 {quoted}", timeout=30)
+        if status:
+            raise RuntimeError(err.strip() or f"Не удалось прочитать {path}")
+        try:
+            raw = base64.b64decode(encoded, validate=False)
+            if len(raw) > max_bytes:
+                raise ValueError("Файл превышает лимит текстового редактора.")
+            return raw.decode("utf-8"), mode
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise ValueError("Файл не является UTF-8 текстом или повреждён.") from exc
+
+    def write_text_file(self, path: str, content: str, mode: int | None = None) -> None:
+        if not self.transport or not self.transport.is_active():
+            raise RuntimeError("SSH-соединение закрыто. Подключись к роутеру заново.")
+        encoded = content.encode("utf-8")
+        if len(encoded) > 2_000_000:
+            raise ValueError("Текст превышает лимит 2 МБ.")
+        parent, name = posixpath.split(path.rstrip("/"))
+        if not name or name in {".", ".."}:
+            raise ValueError("Укажи путь к существующему файлу.")
+        parent = parent or "/"
+        temporary = f"{parent}/.{name}.flint-tmp-{uuid.uuid4().hex}"
+        quoted_temp, quoted_path = shlex.quote(temporary), shlex.quote(path)
+        permissions = f"chmod {mode & 0o7777:o} {quoted_temp} && " if mode is not None else ""
+        command = f"umask 077; base64 -d > {quoted_temp} && {permissions}mv -f {quoted_temp} {quoted_path}"
+        status, out, err = self.run_with_input(command, base64.b64encode(encoded))
+        if status:
+            raise RuntimeError(err.strip() or out.strip() or f"Не удалось сохранить {path}")
+
+    def measure_proxy_latency(self, profile: dict) -> float:
+        """Measure latency to the same target using each protocol's native proxy probe."""
+        port = 19981
+        if profile.get("protocol") == "hysteria2":
+            config = "server: " + json.dumps(profile["uri"], ensure_ascii=False) + "\n"
+            filename = "probe.yaml"
+            config_path = f"/tmp/flint-proxy-manager-{filename}"
+            self.write_temp(filename, config)
+            command = (
+                f"cleanup() {{ rm -f {config_path}; }}\n"
+                "trap cleanup EXIT\n"
+                "n=0\n"
+                "while [ $n -lt 3 ]; do\n"
+                f"  output=$(timeout 8 /usr/bin/hysteria ping 1.1.1.1:443 -c {config_path} 2>&1) || {{ printf '%s\\n' \"$output\"; exit 1; }}\n"
+                "  result=$(printf '%s\\n' \"$output\" | sed -n 's/.*\"time\": \"\\([0-9.]*\\)ms\".*/\\1/p' | tail -n 1)\n"
+                "  if [ -z \"$result\" ]; then printf '%s\\n' \"$output\"; exit 1; fi\n"
+                "  printf '%s\\n' \"$result\"\n"
+                "  n=$((n + 1))\n"
+                "done"
+            )
+            status, out, err = self.run(command, timeout=35)
+            if status:
+                raise RuntimeError((err or out).strip() or "Hysteria не вернула результат проверки.")
+            samples = [float(line.strip()) for line in out.splitlines() if re.fullmatch(r"\d+(?:\.\d+)?", line.strip())]
+            if len(samples) != 3:
+                raise RuntimeError("Hysteria не вернула три успешных замера: " + out.strip()[:240])
+            samples.sort()
+            return samples[1]
+        elif isinstance(profile.get("outbound"), dict):
+            outbound = json.loads(json.dumps(profile["outbound"]))
+            outbound["tag"] = "proxy"
+            config = json.dumps({
+                "log": {"loglevel": "warning"},
+                "inbounds": [{
+                    "listen": "127.0.0.1", "port": port, "protocol": "socks",
+                    "settings": {"auth": "noauth", "udp": False},
+                }],
+                "outbounds": [outbound, {"protocol": "freedom", "settings": {}, "tag": "direct"}],
+            }, ensure_ascii=False, indent=2)
+            filename = "probe.json"
+            binary_command = f"/usr/bin/xray run -c /tmp/flint-proxy-manager-{filename}"
+            config_path = f"/tmp/flint-proxy-manager-{filename}"
+        else:
+            raise ValueError("Неизвестный тип прокси для замера.")
+
+        log_path = "/tmp/flint-proxy-manager-probe.log"
+        self.write_temp(filename, config)
+        command = (
+            f"{binary_command} >{log_path} 2>&1 </dev/null &\n"
+            "pid=$!\n"
+            f"cleanup() {{ kill \"$pid\" 2>/dev/null; wait \"$pid\" 2>/dev/null; rm -f {config_path} {log_path}; }}\n"
+            "trap cleanup EXIT\n"
+            "ready=0\n"
+            "tries=0\n"
+            "while [ $tries -lt 50 ]; do\n"
+            f"  timeout 1 nc 127.0.0.1 {port} </dev/null >/dev/null 2>&1\n"
+            "  connect_status=$?\n"
+            "  if [ \"$connect_status\" -eq 0 ] || [ \"$connect_status\" -eq 124 ]; then ready=1; break; fi\n"
+            "  if ! kill -0 \"$pid\" 2>/dev/null; then break; fi\n"
+            "  sleep 0.1\n"
+            "  tries=$((tries + 1))\n"
+            "done\n"
+            "if [ \"$ready\" -ne 1 ]; then cat " + log_path + "; exit 1; fi\n"
+            "n=0\n"
+            "while [ $n -lt 3 ]; do\n"
+            f"  result=$(curl --socks5-hostname 127.0.0.1:{port} --connect-timeout 5 --max-time 10 -k -sS -o /dev/null -w '%{{time_appconnect}}' https://1.1.1.1/cdn-cgi/trace) || exit 1\n"
+            "  printf '%s\\n' \"$result\"\n"
+            "  n=$((n + 1))\n"
+            "done"
+        )
+        status, out, err = self.run(command, timeout=40)
+        if status:
+            raise RuntimeError((err or out).strip() or "Не удалось провести замер через прокси.")
+        try:
+            samples = [float(line.strip()) * 1000 for line in out.splitlines() if re.fullmatch(r"\d+(?:\.\d+)?", line.strip())]
+        except ValueError as exc:
+            raise RuntimeError("Не удалось разобрать результат замера.") from exc
+        if len(samples) != 3:
+            raise RuntimeError("Туннель не вернул три успешных замера.")
+        samples.sort()
+        return samples[1]
+
+    def close(self) -> None:
+        if getattr(self, "transport", None):
+            self.transport.close()
+
+
+def xray_profile_from_json(raw: str) -> list[dict]:
+    obj = json.loads(raw)
+    result = []
+    configs = obj if isinstance(obj, list) else [obj]
+    for config in configs:
+        if not isinstance(config, dict):
+            continue
+        outbounds = config.get("outbounds", [])
+        if isinstance(outbounds, dict):
+            outbounds = [outbounds]
+        if not isinstance(outbounds, list):
+            continue
+        for outbound in outbounds:
+            if not isinstance(outbound, dict):
+                continue
+            protocol = outbound.get("protocol", "").lower()
+            if protocol not in {"vless", "vmess", "trojan", "shadowsocks", "socks", "http"}:
+                continue
+            item = json.loads(json.dumps(outbound))
+            label = {"vless": "VLESS", "vmess": "VMess", "trojan": "Trojan", "shadowsocks": "Shadowsocks", "socks": "SOCKS", "http": "HTTP"}.get(protocol, protocol)
+            name = str(item.pop("remarks", "") or item.get("tag", f"{label}-профиль"))
+            item["tag"] = "proxy"
+            if protocol == "vless":
+                item.pop("mux", None)
+            result.append({"name": name, "protocol": protocol, "outbound": item})
+    if not result:
+        raise ValueError("В JSON не найден поддерживаемый outbound: VLESS, VMess, Trojan, Shadowsocks, SOCKS или HTTP.")
+    return result
+
+
+def decode_b64_text(value: str) -> str:
+    value = value.strip()
+    value += "=" * (-len(value) % 4)
+    try:
+        return base64.b64decode(value, altchars=b"-_", validate=False).decode("utf-8")
+    except Exception as exc:
+        raise ValueError("Не удалось декодировать ссылку из Base64.") from exc
+
+
+def stream_settings_for_link(network: str, security: str, host: str = "", path: str = "/", sni: str = "", fingerprint: str = "", alpn: str = "", allow_insecure: bool = False) -> dict:
+    network = "ws" if network.lower() in ("ws", "websocket") else network.lower()
+    stream = {"network": network, "security": security}
+    if security == "tls":
+        tls = {"allowInsecure": allow_insecure}
+        if sni:
+            tls["serverName"] = sni
+        if fingerprint:
+            tls["fingerprint"] = fingerprint
+        if alpn:
+            tls["alpn"] = [part for part in alpn.split(",") if part]
+        stream["tlsSettings"] = tls
+    if network == "ws":
+        stream["wsSettings"] = {"path": path or "/", "headers": {"Host": host} if host else {}}
+    elif network == "grpc":
+        stream["grpcSettings"] = {"serviceName": path.strip("/") if path else "", "multiMode": False}
+    elif network == "xhttp":
+        stream["xhttpSettings"] = {"host": host, "path": path or "/", "mode": "auto"}
+    return stream
+
+
+def xray_profile_from_vmess(link: str) -> dict:
+    encoded = link.split("://", 1)[1].split("#", 1)[0]
+    try:
+        data = json.loads(decode_b64_text(encoded))
+    except json.JSONDecodeError as exc:
+        raise ValueError("Ссылка VMess содержит некорректный JSON.") from exc
+    address = str(data.get("add", data.get("address", "")))
+    if not address:
+        raise ValueError("В ссылке VMess нет адреса сервера.")
+    try:
+        port = int(data.get("port", 0))
+        alter_id = int(data.get("aid", data.get("alterId", 0)))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("В ссылке VMess некорректный порт или alterId.") from exc
+    user_id = str(data.get("id", ""))
+    if not user_id or not 1 <= port <= 65535:
+        raise ValueError("В ссылке VMess отсутствует UUID или порт некорректен.")
+    network = str(data.get("net", "tcp")).lower()
+    tls_setting = str(data.get("tls", "")).lower()
+    if tls_setting not in ("", "none", "false", "0", "tls"):
+        raise ValueError(f"VMess transport security «{tls_setting}» этой версией не поддерживается.")
+    security = "tls" if tls_setting == "tls" else "none"
+    stream = stream_settings_for_link(
+        network, security, str(data.get("host", "")), str(data.get("path", "/")),
+        str(data.get("sni", "")), str(data.get("fp", "")), str(data.get("alpn", "")),
+        str(data.get("allowInsecure", "false")).lower() in ("1", "true"),
+    )
+    outbound = {
+        "protocol": "vmess",
+        "settings": {"vnext": [{"address": address, "port": port, "users": [{"id": user_id, "alterId": alter_id, "security": str(data.get("scy", "auto"))}]}]},
+        "streamSettings": stream,
+        "tag": "proxy",
+    }
+    return {"name": str(data.get("ps") or f"VMess {address}:{port}"), "protocol": "vmess", "outbound": outbound}
+
+
+def xray_profile_from_trojan(link: str) -> dict:
+    parsed = urlsplit(link)
+    if not parsed.hostname or not parsed.port:
+        raise ValueError("В ссылке Trojan отсутствует сервер или порт.")
+    password = unquote(parsed.netloc.rsplit("@", 1)[0]) if "@" in parsed.netloc else ""
+    if not password:
+        raise ValueError("В ссылке Trojan отсутствует пароль.")
+    params = {key.lower(): values[-1] for key, values in parse_qs(parsed.query, keep_blank_values=True).items()}
+    network = params.get("type", params.get("network", "tcp")).lower()
+    security = params.get("security", "tls").lower()
+    stream = stream_settings_for_link(
+        network, security, params.get("host", ""), params.get("path", "/"),
+        params.get("sni", params.get("peer", "")), params.get("fp", ""), params.get("alpn", ""),
+        params.get("allowinsecure", "0").lower() in ("1", "true"),
+    )
+    outbound = {"protocol": "trojan", "settings": {"servers": [{"address": parsed.hostname, "port": parsed.port, "password": password}]}, "streamSettings": stream, "tag": "proxy"}
+    return {"name": unquote(parsed.fragment) or f"Trojan {parsed.hostname}:{parsed.port}", "protocol": "trojan", "outbound": outbound}
+
+
+def xray_profile_from_shadowsocks(link: str) -> dict:
+    body = link.split("://", 1)[1]
+    name = unquote(body.rsplit("#", 1)[1]) if "#" in body else ""
+    body = body.split("#", 1)[0]
+    if "plugin=" in body.lower():
+        raise ValueError("Shadowsocks plugin-ссылки пока не поддерживаются.")
+    parsed = urlsplit("ss://" + body)
+    if not parsed.port and "@" not in body:
+        decoded = decode_b64_text(body.split("?", 1)[0])
+        parsed = urlsplit("ss://" + decoded)
+    if not parsed.hostname or not parsed.port:
+        raise ValueError("В ссылке Shadowsocks некорректно указан сервер или порт.")
+    auth = parsed.netloc.rsplit("@", 1)[0] if "@" in parsed.netloc else ""
+    if auth and ":" not in auth:
+        auth = decode_b64_text(auth)
+    if ":" not in auth:
+        raise ValueError("В ссылке Shadowsocks отсутствует метод шифрования или пароль.")
+    method, password = auth.split(":", 1)
+    outbound = {"protocol": "shadowsocks", "settings": {"servers": [{"address": parsed.hostname, "port": parsed.port, "method": unquote(method), "password": unquote(password)}]}, "tag": "proxy"}
+    return {"name": name or f"Shadowsocks {parsed.hostname}:{parsed.port}", "protocol": "shadowsocks", "outbound": outbound}
+
+
+def xray_profile_from_socks(link: str) -> dict:
+    body = link.split("://", 1)[1]
+    name = unquote(body.rsplit("#", 1)[1]) if "#" in body else ""
+    body = body.split("#", 1)[0]
+    parsed = urlsplit("socks://" + body)
+    if not parsed.port and "@" not in body:
+        decoded = decode_b64_text(body)
+        parsed = urlsplit("socks://" + decoded)
+    if not parsed.hostname or not parsed.port:
+        raise ValueError("В SOCKS-ссылке некорректно указан сервер или порт.")
+    server = {"address": parsed.hostname, "port": parsed.port}
+    if parsed.username is not None:
+        server["users"] = [{"user": unquote(parsed.username), "pass": unquote(parsed.password or "")}]
+    protocol = "socks"
+    outbound = {"protocol": protocol, "settings": {"servers": [server]}, "tag": "proxy"}
+    return {"name": name or f"SOCKS {parsed.hostname}:{parsed.port}", "protocol": protocol, "outbound": outbound}
+
+
+def xray_profile_from_link(link: str) -> dict:
+    scheme = urlsplit(link.strip()).scheme.lower()
+    if scheme == "vmess":
+        return xray_profile_from_vmess(link.strip())
+    if scheme == "trojan":
+        return xray_profile_from_trojan(link.strip())
+    if scheme in ("ss", "shadowsocks"):
+        return xray_profile_from_shadowsocks(link.strip())
+    if scheme in ("socks", "socks5"):
+        return xray_profile_from_socks(link.strip())
+    if scheme != "vless":
+        raise ValueError("Формат ссылки не поддерживается.")
+    parsed = urlsplit(link.strip())
+    if parsed.scheme.lower() != "vless" or not parsed.hostname or not parsed.port:
+        raise ValueError("Нужна корректная ссылка vless:// с адресом и портом.")
+    params = {key.lower(): values[-1] for key, values in parse_qs(parsed.query, keep_blank_values=True).items()}
+    user_id = unquote(parsed.username or "")
+    if not user_id:
+        raise ValueError("В ссылке VLESS отсутствует UUID.")
+    network = params.get("type", params.get("network", "tcp")).lower()
+    security = params.get("security", "none").lower()
+    outbound = {
+        "protocol": "vless",
+        "settings": {
+            "vnext": [{
+                "address": parsed.hostname,
+                "port": parsed.port,
+                "users": [{"id": user_id, "encryption": params.get("encryption", "none")}],
+            }]
+        },
+        "streamSettings": {"network": network, "security": security},
+        "tag": "proxy",
+    }
+    user = outbound["settings"]["vnext"][0]["users"][0]
+    if params.get("flow"):
+        user["flow"] = params["flow"]
+
+    if security == "tls":
+        tls = {"allowInsecure": params.get("allowinsecure", "0") in ("1", "true")}
+        server_name = params.get("sni", params.get("servername", ""))
+        if server_name:
+            tls["serverName"] = server_name
+        if params.get("fp"):
+            tls["fingerprint"] = params["fp"]
+        if params.get("alpn"):
+            tls["alpn"] = [part for part in params["alpn"].split(",") if part]
+        outbound["streamSettings"]["tlsSettings"] = tls
+    elif security == "reality":
+        reality = {"show": False, "fingerprint": params.get("fp", "firefox")}
+        for source, target in (("sni", "serverName"), ("pbk", "publicKey"), ("sid", "shortId"), ("spx", "spiderX")):
+            if params.get(source):
+                reality[target] = params[source]
+        outbound["streamSettings"]["realitySettings"] = reality
+
+    if network == "xhttp":
+        outbound["streamSettings"]["xhttpSettings"] = {
+            "host": params.get("host", ""),
+            "path": params.get("path", "/"),
+            "mode": params.get("mode", "auto"),
+        }
+    elif network in ("ws", "websocket"):
+        outbound["streamSettings"]["network"] = "ws"
+        outbound["streamSettings"]["wsSettings"] = {
+            "path": params.get("path", "/"),
+            "headers": {"Host": params.get("host", "")} if params.get("host") else {},
+        }
+    elif network == "grpc":
+        outbound["streamSettings"]["grpcSettings"] = {
+            "serviceName": params.get("serviceName", params.get("servicename", "")),
+            "multiMode": params.get("mode", "") == "multi",
+        }
+    name = unquote(parsed.fragment) or f"VLESS {parsed.hostname}:{parsed.port}"
+    return {"name": name, "protocol": "vless", "outbound": outbound}
+
+
+def hysteria_profile_from_link(link: str) -> dict:
+    link = link.strip().rstrip(",;")
+    parsed = urlsplit(link)
+    if parsed.scheme.lower() not in ("hy2", "hysteria2") or not parsed.hostname:
+        raise ValueError("Нужна ссылка Hysteria 2 вида hy2:// или hysteria2://.")
+    try:
+        # Force validation when a single port is present. Multi-port hopping is
+        # allowed by the protocol and is kept inside the URI.
+        _ = parsed.port
+    except ValueError:
+        if not re.search(r":\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$", parsed.netloc.rsplit("@", 1)[-1]):
+            raise ValueError("В ссылке Hysteria 2 некорректно указан порт.")
+    uri = "hysteria2" + link[link.index(":"):]
+    name = unquote(parsed.fragment) or f"Hysteria 2 {parsed.hostname}"
+    return {"name": name, "protocol": "hysteria2", "uri": uri}
+
+
+def parse_profiles(raw: str) -> list[dict]:
+    raw = raw.strip()
+    if not raw:
+        raise ValueError("Вставь ссылку/подписку Happ или Xray JSON.")
+    if raw.startswith("happ://crypto"):
+        raise ValueError("Зашифрованную happ://crypto подписку эта версия не открывает. Скопируй из Happ отдельный профиль или обычную HTTPS-подписку.")
+    if raw.startswith("http://") or raw.startswith("https://"):
+        request = Request(raw, headers={"User-Agent": "Flint-Proxy-Manager/1.0"})
+        try:
+            with urlopen(request, timeout=15) as response:
+                data = response.read(2_000_000).decode("utf-8", "replace").strip()
+        except HTTPError as exc:
+            raise ValueError(
+                f"Сервер подписки вернул HTTP {exc.code} ({exc.reason}). "
+                "Это ошибка ответа провайдера; импортёр не получил данные для разбора."
+            ) from exc
+        if not HAPP_LINK_RE.search(data) and not data.startswith(("{", "[")):
+            try:
+                data = base64.b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+            except Exception:
+                pass
+        links = HAPP_LINK_RE.findall(data)
+        if links:
+            return [profile_from_link(link.rstrip("\r\n,;")) for link in links]
+        if data.startswith(("{", "[")):
+            return xray_profile_from_json(data)
+        raise ValueError("Подписка не содержит поддерживаемых Happ-профилей или Xray JSON.")
+    if raw.startswith(("{", "[")):
+        return xray_profile_from_json(raw)
+    if HAPP_LINK_RE.match(raw):
+        return [profile_from_link(raw)]
+    links = HAPP_LINK_RE.findall(raw)
+    if links:
+        return [profile_from_link(link.rstrip("\r\n,;")) for link in links]
+    raise ValueError("Не распознана ссылка VLESS/VMess/Trojan/SS/SOCKS/Hysteria 2 или Xray JSON.")
+
+
+def profile_from_link(link: str) -> dict:
+    scheme = urlsplit(link).scheme.lower()
+    if scheme in ("hy2", "hysteria2"):
+        return hysteria_profile_from_link(link)
+    return xray_profile_from_link(link)
+
+
+def hysteria_config(existing: str, profile: dict) -> str:
+    """Replace only server credentials in the router's existing Hysteria config."""
+    if profile.get("protocol") != "hysteria2" or not profile.get("uri"):
+        raise ValueError("Выбери профиль Hysteria 2.")
+    result = []
+    skipping = False
+    server_seen = False
+    for line in existing.splitlines():
+        if line and not line[0].isspace():
+            skipping = False
+            key = line.split(":", 1)[0].strip()
+            if key == "server":
+                result.append("server: " + json.dumps(profile["uri"], ensure_ascii=False))
+                server_seen = True
+                continue
+            if key in {"auth", "tls", "obfs"}:
+                skipping = True
+                continue
+        if not skipping:
+            result.append(line)
+    if not server_seen:
+        raise ValueError("В конфиге Hysteria на роутере не найдено поле server.")
+    return "\n".join(result).rstrip() + "\n"
+
+
+def discord_config(profile: dict) -> str:
+    outbound = json.loads(json.dumps(profile["outbound"]))
+    outbound["tag"] = "discord-vless"
+    outbound["mux"] = {"enabled": True, "xudpConcurrency": 16, "xudpProxyUDP443": "allow"}
+    config = {
+        "log": {"loglevel": "warning"},
+        "inbounds": [{
+            "listen": "127.0.0.1", "port": 10054, "protocol": "dokodemo-door",
+            "settings": {"network": "udp", "followRedirect": True},
+            "streamSettings": {"sockopt": {"tproxy": "tproxy"}}, "tag": "discord-udp-in",
+        }],
+        "outbounds": [outbound],
+        "routing": {"rules": [{"type": "field", "inboundTag": ["discord-udp-in"], "outboundTag": "discord-vless"}]},
+    }
+    return json.dumps(config, ensure_ascii=False, indent=2)
+
+
+def general_config(profile: dict) -> str:
+    outbound = json.loads(json.dumps(profile["outbound"]))
+    outbound["tag"] = "proxy"
+    config = {
+        "log": {"loglevel": "warning"},
+        "inbounds": [{
+            "listen": "0.0.0.0", "port": 10808, "protocol": "socks",
+            "settings": {"auth": "noauth", "udp": True},
+        }],
+        "outbounds": [outbound, {"protocol": "freedom", "settings": {}, "tag": "direct"}],
+    }
+    return json.dumps(config, ensure_ascii=False, indent=2)
+
+
+def valid_domain(value: str) -> str:
+    value = value.strip().lower()
+    value = re.sub(r"^https?://", "", value)
+    value = value.split("/", 1)[0].split(":", 1)[0].rstrip(".")
+    try:
+        value = value.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValueError("Не удалось преобразовать домен в IDNA.") from exc
+    # YouTube rotates video hosts under these domains between requests.
+    # Route the stable parent domain so the rule also covers future hosts.
+    if value == "googlevideo.com" or value.endswith(".googlevideo.com"):
+        return "googlevideo.com"
+    if value == "youtube.com" or value.endswith(".youtube.com"):
+        return "youtube.com"
+    if len(value) > 253 or "." not in value:
+        raise ValueError("Введи домен, например discord.com или example.org.")
+    labels = value.split(".")
+    if any(not label or len(label) > 63 or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label) for label in labels):
+        raise ValueError("Домен содержит недопустимые символы.")
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return value
+    raise ValueError("Добавляй доменное имя, а не IP-адрес.")
+
+
+def domains_from_dnsmasq(config: str) -> list[str]:
+    domains = set()
+    in_managed = False
+    for line in config.splitlines():
+        stripped = line.strip()
+        if stripped == DOMAIN_BEGIN:
+            in_managed = True
+            continue
+        if stripped == DOMAIN_END:
+            in_managed = False
+            continue
+        if not stripped.startswith("ipset=/") or not stripped.endswith(AI_IPSET_SUFFIX):
+            continue
+        body = stripped[len("ipset=/"):-len(AI_IPSET_SUFFIX)]
+        for item in body.split("/"):
+            if item:
+                try:
+                    domains.add(valid_domain(item))
+                except ValueError:
+                    continue
+    return sorted(domains)
+
+
+def dnsmasq_with_domains(config: str, domains: list[str]) -> str:
+    lines = config.splitlines()
+    result = []
+    in_managed = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped == DOMAIN_BEGIN:
+            in_managed = True
+            continue
+        if stripped == DOMAIN_END:
+            in_managed = False
+            continue
+        if in_managed:
+            continue
+        if stripped.startswith("ipset=/") and stripped.endswith(AI_IPSET_SUFFIX):
+            continue
+        result.append(line)
+    block = [DOMAIN_BEGIN]
+    block.extend(f"ipset=/{domain}{AI_IPSET_SUFFIX}" for domain in sorted(set(domains)))
+    block.append(DOMAIN_END)
+    return "\n".join(result).rstrip() + "\n\n" + "\n".join(block) + "\n"
+
+
+def parse_router_stats(raw: str) -> dict:
+    sections = {}
+    matches = list(re.finditer(r"^__(CPU|MEM|LOAD|UPTIME|DISK|WAN|NET)__\s*$", raw, re.M))
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(raw)
+        sections[match.group(1)] = raw[match.end():end].strip()
+
+    cpu_values = re.search(r"^cpu\s+([\d ]+)", sections.get("CPU", ""), re.M)
+    cpu = [int(value) for value in cpu_values.group(1).split()] if cpu_values else []
+    mem = {name: int(value) for name, value in re.findall(r"^(MemTotal|MemAvailable|MemFree|Buffers|Cached):\s+(\d+)", sections.get("MEM", ""), re.M)}
+    load_parts = sections.get("LOAD", "").split()
+    uptime_parts = sections.get("UPTIME", "").split()
+    disk_parts = sections.get("DISK", "").split()
+    wan_match = re.search(r"\bdev\s+(\S+)", sections.get("WAN", ""))
+    network = {}
+    for line in sections.get("NET", "").splitlines():
+        if ":" not in line:
+            continue
+        name, counters = line.split(":", 1)
+        values = counters.split()
+        if len(values) >= 9:
+            try:
+                network[name.strip()] = (int(values[0]), int(values[8]))
+            except ValueError:
+                pass
+    available = mem.get("MemAvailable", mem.get("MemFree", 0) + mem.get("Buffers", 0) + mem.get("Cached", 0))
+    return {
+        "cpu_total": sum(cpu),
+        "cpu_idle": (cpu[3] + (cpu[4] if len(cpu) > 4 else 0)) if len(cpu) > 3 else 0,
+        "memory_total_kb": mem.get("MemTotal", 0),
+        "memory_available_kb": available,
+        "load": load_parts[:3],
+        "uptime_seconds": float(uptime_parts[0]) if uptime_parts else 0,
+        "disk_parts": disk_parts,
+        "wan_interface": wan_match.group(1) if wan_match else "",
+        "network": network,
+    }
+
+
+class ManagerApp:
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.root.title(APP_NAME)
+        self.root.geometry("1040x760")
+        self.root.minsize(820, 620)
+        self.ssh: RouterSSH | None = None
+        self.profiles: list[dict] = []
+        self.ping_running = False
+        self.subscriptions: list[dict] = []
+        self.active_subscription_ids: list[str] = []
+        self.subscription_busy = False
+        self.subscription_load_error: str | None = None
+        self.password_load_error: str | None = None
+        self.stats_running = False
+        self.stats_after_id = None
+        self.stats_previous: dict | None = None
+        self.stats_previous_time: float | None = None
+        self.domains: list[str] = []
+        self.file_path_var = tk.StringVar(value="/")
+        self.open_file_path: str | None = None
+        self.open_file_mode: int | None = None
+        self.router_directory_entries: list = []
+        self.folder_history = []
+        self.folder_index = -1
+        self.folder_request = 0
+        self.console_busy = False
+
+        self.host_var = tk.StringVar(value="192.168.8.1")
+        self.user_var = tk.StringVar(value="root")
+        self.password_var = tk.StringVar()
+        self.remember_password_var = tk.BooleanVar(value=False)
+        self.status_var = tk.StringVar(value="Не подключено")
+        self.engine_var = tk.StringVar(value="Основной прокси: неизвестно")
+        self.profile_var = tk.StringVar()
+        self.domain_var = tk.StringVar()
+        self.subscription_name_var = tk.StringVar()
+        self.subscription_url_var = tk.StringVar()
+        self.subscription_status_var = tk.StringVar(value="Подписок пока нет")
+        self.stats_auto_var = tk.BooleanVar(value=True)
+        self.stats_status_var = tk.StringVar(value="Подключись к роутеру, чтобы начать сбор статистики")
+        self.proxy_status_var = tk.StringVar(value="Статус прокси неизвестен")
+        self.proxy_status_running = False
+        self.stats_vars = {
+            "cpu": tk.StringVar(value="—"),
+            "memory": tk.StringVar(value="—"),
+            "load": tk.StringVar(value="—"),
+            "uptime": tk.StringVar(value="—"),
+            "disk": tk.StringVar(value="—"),
+        }
+
+        try:
+            self.subscriptions = SubscriptionVault.load()
+        except Exception as exc:
+            self.subscription_load_error = str(exc)
+        try:
+            saved_password = RouterPasswordVault.load()
+            if saved_password:
+                self.password_var.set(saved_password)
+                self.remember_password_var.set(True)
+        except Exception as exc:
+            self.password_load_error = str(exc)
+
+        self.auto_cancel = None
+        self.auto_current = None
+        self.pinned = None
+        self._build_ui()
+        self.refresh_subscription_list()
+        if self.subscription_load_error:
+            self.log(f"Не удалось открыть зашифрованные подписки: {self.subscription_load_error}")
+        if self.password_load_error:
+            self.log(f"Не удалось открыть сохранённый пароль: {self.password_load_error}")
+        self.tray = None
+        if os.name == "nt":
+            try:
+                from windows_tray import WindowsTray
+                self.tray = WindowsTray(root, APP_NAME, self.restore_window, self.close)
+            except (OSError, tk.TclError) as exc:
+                self.log(f"Значок в области уведомлений недоступен: {exc}")
+        self.root.protocol("WM_DELETE_WINDOW", self.hide_window if self.tray else self.close)
+
+    def _build_ui(self) -> None:
+        connection = ttk.LabelFrame(self.root, text="Подключение к Flint 2", padding=8)
+        connection.pack(fill="x", padx=10, pady=(10, 5))
+        ttk.Label(connection, text="Адрес").grid(row=0, column=0, sticky="w")
+        ttk.Entry(connection, textvariable=self.host_var, width=18).grid(row=0, column=1, padx=4)
+        ttk.Label(connection, text="Пользователь").grid(row=0, column=2, sticky="w", padx=(8, 0))
+        ttk.Entry(connection, textvariable=self.user_var, width=12).grid(row=0, column=3, padx=4)
+        ttk.Label(connection, text="Пароль").grid(row=0, column=4, sticky="w", padx=(8, 0))
+        ttk.Entry(connection, textvariable=self.password_var, width=16, show="•").grid(row=0, column=5, padx=4)
+        ttk.Button(connection, text="Подключить", command=self.connect_router).grid(row=0, column=6, padx=(6, 0))
+        ttk.Button(connection, text="Настройка маршрутизации", command=self.routing_setup).grid(row=0, column=7, padx=4)
+        ttk.Label(connection, textvariable=self.status_var).grid(row=1, column=0, columnspan=6, sticky="w", pady=(7, 0))
+        ttk.Checkbutton(connection, text="Запомнить пароль", variable=self.remember_password_var, command=self.remember_password_changed).grid(row=1, column=6, sticky="e", pady=(5, 0))
+
+        ttk.Button(connection, text="Резервные копии…", command=self.router_backups).grid(row=1, column=7, padx=4, pady=3)
+
+        notebook = ttk.Notebook(self.root)
+        notebook.pack(fill="both", expand=True, padx=10, pady=5)
+
+        proxy_tab = ttk.Frame(notebook, padding=10)
+        notebook.add(proxy_tab, text="Серверы")
+        ttk.Label(proxy_tab, text="Вставь ссылку/подписку Happ (VLESS, VMess, Trojan, Shadowsocks, SOCKS, Hysteria 2) или Xray JSON:").pack(anchor="w")
+        self.profile_text = tk.Text(proxy_tab, height=8, wrap="word")
+        self.profile_text.pack(fill="x", pady=6)
+        buttons = ttk.Frame(proxy_tab)
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Загрузить профили / подписку", command=self.load_profiles).pack(side="left")
+        ttk.Button(buttons, text="Проверить задержку и выбрать лучший", command=self.ping_profiles).pack(side="left", padx=(6, 0))
+        ttk.Label(buttons, text="Профиль:").pack(side="left", padx=(12, 4))
+        self.profile_combo = ttk.Combobox(buttons, textvariable=self.profile_var, state="readonly", width=44)
+        self.profile_combo.pack(side="left", fill="x", expand=True)
+        self.ping_var = tk.StringVar(value="Пинг ещё не измерялся")
+        ttk.Label(proxy_tab, textvariable=self.ping_var).pack(anchor="w", pady=(5, 0))
+        ttk.Label(proxy_tab, textvariable=self.engine_var).pack(anchor="w", pady=(12, 2))
+        action_frame = ttk.LabelFrame(proxy_tab, text="Куда применить выбранный профиль", padding=8)
+        action_frame.pack(fill="x", pady=6)
+        ttk.Button(action_frame, text="Только Discord Voice", command=self.apply_discord).pack(side="left", padx=4)
+        ttk.Button(action_frame, text="Применить выбранный профиль", command=self.apply_general).pack(side="left", padx=4)
+        ttk.Button(action_frame, text="Включить текущую Hysteria", command=self.use_hysteria).pack(side="left", padx=4)
+        ttk.Label(proxy_tab, text="Импортируй поддерживаемый Happ-профиль, Xray JSON или выбери сервер из подписок. Кнопка Discord Voice принимает только VLESS; остальные профили можно применить как основной прокси.", wraplength=760).pack(anchor="w", pady=6)
+
+        automatic = ttk.Frame(notebook, padding=12)
+        notebook.add(automatic, text="Автовыбор")
+        self.auto_minutes = tk.StringVar(value="15")
+        ttk.Label(automatic, text="Интервал после окончания замера, минут").pack(anchor="w")
+        ttk.Spinbox(automatic, from_=1, to=1440, textvariable=self.auto_minutes, width=8).pack(anchor="w")
+        self.auto_button = ttk.Button(automatic, text="Запустить автовыбор", command=self.toggle_auto)
+        self.auto_button.pack(anchor="w", pady=6)
+        self.auto_status = tk.StringVar(value="Серверы берутся из всех сохранённых подписок.")
+        ttk.Label(automatic, textvariable=self.auto_status).pack(anchor="w")
+        ttk.Button(automatic, text="Свернуть в фон", command=self.hide_window).pack(anchor="w", pady=6)
+        fixed = ttk.LabelFrame(automatic, text="Постоянный сервер для приложений", padding=8)
+        fixed.pack(fill="x", pady=12)
+        ttk.Button(fixed, text="Закрепить выбранный во вкладке «Серверы»", command=self.start_pinned).pack(anchor="w")
+        self.fixed_label = tk.StringVar(value="Для приложений с поддержкой SOCKS5.")
+        ttk.Label(fixed, textvariable=self.fixed_label).pack(anchor="w", pady=4)
+        ttk.Button(fixed, text="Открыть Chrome или Edge через постоянный сервер", command=self.open_pinned_browser).pack(anchor="w")
+        ttk.Button(fixed, text="Отключить постоянный сервер", command=self.stop_pinned).pack(anchor="w")
+
+        sites_tab = ttk.Frame(notebook, padding=10)
+        notebook.add(sites_tab, text="Сайты")
+        ttk.Label(sites_tab, text="Домены из этого списка идут через текущий основной прокси (ai_proxy). Можно вставить домен или полный URL. Поддомены googlevideo.com автоматически объединяются в googlevideo.com для YouTube-видео.", wraplength=760).pack(anchor="w")
+        add_row = ttk.Frame(sites_tab)
+        add_row.pack(fill="x", pady=7)
+        self.domain_entry = ttk.Entry(add_row, textvariable=self.domain_var)
+        self.domain_entry.pack(side="left", fill="x", expand=True)
+        self.domain_entry.bind("<<Paste>>", self.paste_domains)
+        self.domain_entry.bind("<Return>", lambda _: self.add_domain())
+        ttk.Button(add_row, text="Вставить из буфера", command=self.paste_domains).pack(side="left", padx=(5, 0))
+        ttk.Button(add_row, text="Добавить", command=self.add_domain).pack(side="left", padx=5)
+        self.domain_feedback = tk.StringVar()
+        ttk.Label(sites_tab, textvariable=self.domain_feedback, wraplength=760).pack(anchor="w")
+        self.domain_list = tk.Listbox(sites_tab, height=16, selectmode=tk.EXTENDED)
+        self.domain_list.pack(fill="both", expand=True, pady=4)
+        domain_buttons = ttk.Frame(sites_tab)
+        domain_buttons.pack(fill="x")
+        ttk.Button(domain_buttons, text="Удалить выбранные", command=self.remove_domains).pack(side="left")
+        ttk.Button(domain_buttons, text="Добавить домены YouTube", command=self.add_youtube_domains).pack(side="left", padx=(6, 0))
+        self.video_check_button = ttk.Button(domain_buttons, text="Проверить видеосервер", command=self.check_video_host)
+        self.video_check_button.pack(side="left", padx=5)
+        ttk.Button(domain_buttons, text="Применить список к роутеру", command=self.apply_domains).pack(side="right")
+        ttk.Label(sites_tab, text="После добавления устройства должны использовать Flint 2 как DNS; иногда нужно переподключить сайт, чтобы он запросил DNS заново.", wraplength=760).pack(anchor="w", pady=(8, 0))
+
+        stats_tab = ttk.Frame(notebook, padding=10)
+        notebook.add(stats_tab, text="Статистика")
+        proxy_actions = ttk.LabelFrame(stats_tab, text="Прокси на роутере", padding=6)
+        proxy_actions.pack(fill="x", pady=(0, 8))
+        ttk.Label(proxy_actions, textvariable=self.proxy_status_var, wraplength=740).pack(anchor="w", pady=(0, 5))
+        ttk.Button(proxy_actions, text="Проверить статус", command=self.check_proxy_status).pack(side="left", padx=(0, 5))
+        ttk.Button(proxy_actions, text="Перезапустить активный прокси", command=self.restart_active_proxy).pack(side="left", padx=5)
+        stats_actions = ttk.Frame(stats_tab)
+        stats_actions.pack(fill="x", pady=(0, 8))
+        ttk.Button(stats_actions, text="Обновить сейчас", command=self.refresh_stats).pack(side="left")
+        ttk.Checkbutton(stats_actions, text="Обновлять автоматически каждые 5 секунд", variable=self.stats_auto_var, command=self.toggle_stats_auto).pack(side="left", padx=10)
+        ttk.Label(stats_tab, textvariable=self.stats_status_var).pack(anchor="w", pady=(0, 8))
+        stats_grid = ttk.Frame(stats_tab)
+        stats_grid.pack(fill="x")
+        stat_rows = [("CPU", "cpu"), ("Память", "memory"), ("Средняя нагрузка (1 / 5 / 15 мин)", "load"), ("Время работы", "uptime"), ("Хранилище /overlay", "disk")]
+        for row, (label, key) in enumerate(stat_rows):
+            ttk.Label(stats_grid, text=label + ":", width=38).grid(row=row, column=0, sticky="w", pady=3)
+            ttk.Label(stats_grid, textvariable=self.stats_vars[key]).grid(row=row, column=1, sticky="w", pady=3)
+        ttk.Label(stats_tab, text="Скорость интерфейсов").pack(anchor="w", pady=(12, 4))
+        self.stats_network = ttk.Treeview(stats_tab, columns=("interface", "rx", "tx"), show="headings", height=5)
+        self.stats_network.heading("interface", text="Интерфейс")
+        self.stats_network.heading("rx", text="Получение")
+        self.stats_network.heading("tx", text="Передача")
+        self.stats_network.column("interface", width=240, anchor="w")
+        self.stats_network.column("rx", width=180, anchor="e")
+        self.stats_network.column("tx", width=180, anchor="e")
+        self.stats_network.pack(fill="x")
+        ttk.Label(stats_tab, text="Скорость рассчитывается по счётчикам интерфейсов; WAN определяется по маршруту до интернета, LAN — br-lan.", wraplength=760).pack(anchor="w", pady=(8, 0))
+
+        subscriptions_tab = ttk.Frame(notebook, padding=10)
+        notebook.add(subscriptions_tab, text="Подписки")
+        ttk.Label(subscriptions_tab, text="Добавляй ссылки подписок Happ или других провайдеров. Список и кэш серверов хранятся локально в зашифрованном виде.", wraplength=760).pack(anchor="w")
+        sub_form = ttk.Frame(subscriptions_tab)
+        sub_form.pack(fill="x", pady=(8, 5))
+        ttk.Label(sub_form, text="Название").grid(row=0, column=0, sticky="w")
+        ttk.Entry(sub_form, textvariable=self.subscription_name_var, width=22).grid(row=0, column=1, padx=(4, 10), sticky="ew")
+        ttk.Label(sub_form, text="URL подписки").grid(row=0, column=2, sticky="w")
+        ttk.Entry(sub_form, textvariable=self.subscription_url_var).grid(row=0, column=3, padx=4, sticky="ew")
+        ttk.Button(sub_form, text="Добавить", command=self.add_subscription).grid(row=0, column=4, padx=(5, 0))
+        sub_form.columnconfigure(3, weight=1)
+        self.subscription_list = tk.Listbox(subscriptions_tab, height=12, selectmode=tk.EXTENDED, exportselection=False)
+        self.subscription_list.pack(fill="both", expand=True, pady=4)
+        sub_buttons = ttk.Frame(subscriptions_tab)
+        sub_buttons.pack(fill="x", pady=4)
+        ttk.Button(sub_buttons, text="Обновить выбранные", command=self.update_selected_subscriptions).pack(side="left", padx=(0, 5))
+        ttk.Button(sub_buttons, text="Обновить все", command=self.update_all_subscriptions).pack(side="left", padx=5)
+        ttk.Button(sub_buttons, text="Показать серверы выбранных", command=self.use_selected_subscriptions).pack(side="left", padx=5)
+        ttk.Button(sub_buttons, text="Удалить", command=self.remove_subscriptions).pack(side="right")
+        ttk.Label(subscriptions_tab, textvariable=self.subscription_status_var).pack(anchor="w", pady=(5, 0))
+
+        console_tab = ttk.Frame(notebook, padding=10)
+        notebook.add(console_tab, text="Консоль")
+        ttk.Label(console_tab, text="Команды выполняются на роутере от имени подключённого пользователя SSH. Каждая команда запускается отдельно; интерактивные программы вроде vi не поддерживаются.", wraplength=950).pack(anchor="w", pady=(0, 6))
+        self.console_output = tk.Text(console_tab, wrap="word", state="disabled", font=("Consolas", 10))
+        self.console_output.pack(fill="both", expand=True)
+        console_input = ttk.Frame(console_tab)
+        console_input.pack(fill="x", pady=(7, 0))
+        ttk.Label(console_input, text="$", font=("Consolas", 10)).pack(side="left", padx=(0, 5))
+        self.console_command_var = tk.StringVar()
+        self.console_entry = ttk.Entry(console_input, textvariable=self.console_command_var, font=("Consolas", 10))
+        self.console_entry.pack(side="left", fill="x", expand=True)
+        self.console_entry.bind("<Return>", self.run_console_command)
+        ttk.Button(console_input, text="Выполнить", command=self.run_console_command).pack(side="left", padx=(6, 0))
+
+        files_tab = ttk.Frame(notebook, padding=10)
+        notebook.add(files_tab, text="Файлы роутера")
+        ttk.Label(files_tab, text="Просмотр каталогов и редактирование UTF-8 текстовых файлов. Для сохранения нужны права SSH-пользователя.", wraplength=950).pack(anchor="w", pady=(0, 6))
+        location = ttk.Frame(files_tab)
+        location.pack(fill="x", pady=(0, 6))
+        self.back_button = ttk.Button(location, text="← Назад", command=lambda: self.visit_previous_folder(-1), state="disabled")
+        self.back_button.pack(side="left")
+        self.forward_button = ttk.Button(location, text="Вперёд →", command=lambda: self.visit_previous_folder(1), state="disabled")
+        self.forward_button.pack(side="left")
+        self.file_path_entry = ttk.Entry(location, textvariable=self.file_path_var)
+        self.file_path_entry.pack(side="left", fill="x", expand=True, padx=5)
+        self.file_path_entry.bind("<Return>", lambda _event: self.load_router_directory())
+        ttk.Button(location, text="Открыть каталог", command=self.load_router_directory).pack(side="left")
+        ttk.Button(location, text="Вверх", command=self.router_directory_up).pack(side="left", padx=(5, 0))
+        ttk.Button(location, text="Обновить", command=self.load_router_directory).pack(side="left", padx=(5, 0))
+        file_body = ttk.Panedwindow(files_tab, orient="horizontal")
+        file_body.pack(fill="both", expand=True)
+        directory_frame = ttk.Frame(file_body)
+        file_body.add(directory_frame, weight=1)
+        self.router_file_list = ttk.Treeview(directory_frame, columns=("name", "kind", "size"), show="headings", selectmode="browse")
+        for column, title, width in [("name", "Имя", 195), ("kind", "Тип", 75), ("size", "Размер", 95)]:
+            self.router_file_list.heading(column, text=title)
+            self.router_file_list.column(column, width=width, minwidth=55, anchor="e" if column == "size" else "w")
+        self.router_file_list.pack(side="left", fill="both", expand=True)
+        file_scroll = ttk.Scrollbar(directory_frame, orient="vertical", command=self.router_file_list.yview)
+        file_scroll.pack(side="right", fill="y")
+        self.router_file_list.configure(yscrollcommand=file_scroll.set)
+        self.router_file_list.bind("<Double-Button-1>", self.open_selected_router_file)
+        self.router_file_list.bind("<Return>", self.open_selected_router_file)
+        self.router_file_list.bind("<BackSpace>", lambda _: self.router_directory_up())
+        self.router_file_list.bind("<F5>", lambda _: self.load_router_directory())
+        editor_frame = ttk.Frame(file_body)
+        file_body.add(editor_frame, weight=3)
+        self.editor_title = ttk.Label(editor_frame, text="Текстовый редактор")
+        self.editor_title.pack(anchor="w")
+        self.file_editor = tk.Text(editor_frame, width=36, wrap="none", undo=True, font=("Consolas", 10))
+        self.file_editor.bind("<Control-s>", lambda _: self.save_router_file() or "break")
+        self.file_editor.pack(side="left", fill="both", expand=True)
+        editor_scroll = ttk.Scrollbar(editor_frame, orient="vertical", command=self.file_editor.yview)
+        editor_scroll.pack(side="right", fill="y")
+        self.file_editor.configure(yscrollcommand=editor_scroll.set)
+        file_actions = ttk.Frame(files_tab)
+        file_actions.pack(fill="x", pady=(6, 0))
+        self.open_file_status_var = tk.StringVar(value="Дважды щёлкни по текстовому файлу, чтобы открыть его")
+        ttk.Label(file_actions, textvariable=self.open_file_status_var).pack(side="left", fill="x", expand=True)
+        ttk.Button(file_actions, text="Сохранить файл", command=self.save_router_file).pack(side="right")
+
+        output = ttk.LabelFrame(self.root, text="Результат", padding=6)
+        output.pack(fill="x", padx=10, pady=(3, 10))
+        self.output = tk.Text(output, height=5, wrap="word", state="disabled")
+        self.output.pack(fill="x")
+
+    def log(self, text: str) -> None:
+        self.output.configure(state="normal")
+        self.output.insert("end", text.rstrip() + "\n")
+        self.output.see("end")
+        self.output.configure(state="disabled")
+
+    def require_connection(self) -> RouterSSH:
+        if not self.ssh or not self.ssh.transport.is_active() or not self.ssh.transport.is_authenticated():
+            raise RuntimeError("Сначала подключись к Flint 2.")
+        return self.ssh
+
+    def run_console_command(self, _event=None):
+        command = self.console_command_var.get().strip()
+        if not command or self.console_busy:
+            return "break"
+        try:
+            ssh = self.require_connection()
+        except Exception as exc:
+            self.append_console(f"Ошибка: {exc}\n")
+            return "break"
+        self.console_command_var.set("")
+        self.append_console(f"$ {command}\n")
+        self.console_busy = True
+
+        def worker():
+            try:
+                status, out, err = ssh.run(command, timeout=120)
+                result = out + (f"\n[stderr]\n{err}" if err else "")
+                if result and not result.endswith("\n"):
+                    result += "\n"
+                result += f"[код завершения: {status}]\n"
+                self.root.after(0, lambda value=result: self.finish_console_command(value))
+            except Exception as exc:
+                self.root.after(0, lambda error=str(exc): self.finish_console_command(f"Ошибка: {error}\n"))
+
+        threading.Thread(target=worker, daemon=True).start()
+        return "break"
+
+    def append_console(self, text: str) -> None:
+        self.console_output.configure(state="normal")
+        self.console_output.insert("end", text)
+        self.console_output.see("end")
+        self.console_output.configure(state="disabled")
+
+    def finish_console_command(self, output: str) -> None:
+        self.append_console(output)
+        self.console_busy = False
+
+    def visit_previous_folder(self, offset):
+        index = self.folder_index + offset
+        if 0 <= index < len(self.folder_history):
+            self.file_path_var.set(self.folder_history[index])
+            self.load_router_directory(index)
+
+    def load_router_directory(self, history_index=None) -> None:
+        try:
+            ssh = self.require_connection()
+            path = self.file_path_var.get().strip()
+            if not path.startswith("/"):
+                path = "/" + path
+            path = posixpath.normpath(path)
+        except Exception as exc:
+            self.open_file_status_var.set(str(exc))
+            return
+        self.file_path_var.set(path)
+        self.open_file_status_var.set(f"Загружаю {path}…")
+        self.folder_request += 1
+        request = self.folder_request
+
+        def finish(entries, error):
+            if self.ssh is ssh and request == self.folder_request:
+                self.finish_router_directory(path, entries, error, history_index)
+
+        def worker():
+            try:
+                entries = ssh.list_directory(path)
+                self.root.after(0, finish, entries, None)
+            except Exception as exc:
+                self.root.after(0, finish, [], str(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def finish_router_directory(self, path: str, entries: list, error: str | None, history_index=None) -> None:
+        if error:
+            self.open_file_status_var.set(f"Не удалось открыть каталог: {error}")
+            return
+        self.router_directory_entries = entries
+        if history_index is not None:
+            self.folder_index = history_index
+        elif self.folder_index < 0 or self.folder_history[self.folder_index] != path:
+            self.folder_history[self.folder_index + 1:] = [path]
+            self.folder_index += 1
+        self.back_button.configure(state="normal" if self.folder_index > 0 else "disabled")
+        self.forward_button.configure(state="normal" if self.folder_index + 1 < len(self.folder_history) else "disabled")
+        self.router_file_list.delete(*self.router_file_list.get_children())
+        for index, entry in enumerate(entries):
+            directory = stat.S_ISDIR(entry.st_mode)
+            kind = "Папка" if directory else "Файл"
+            if stat.S_ISLNK(entry.st_mode):
+                kind = "Ссылка"
+            size = "" if directory else f"  {entry.st_size:,} байт"
+            self.router_file_list.insert("", "end", iid=str(index), values=(entry.filename, kind, size))
+        self.open_file_status_var.set(f"{path} — объектов: {len(entries)}")
+
+    def router_directory_up(self) -> None:
+        current = posixpath.normpath(self.file_path_var.get().strip() or "/")
+        self.file_path_var.set(posixpath.dirname(current) or "/")
+        self.load_router_directory()
+
+    def open_selected_router_file(self, _event=None):
+        selection = self.router_file_list.selection()
+        if _event is not None and _event.num == 1:
+            row = self.router_file_list.identify_row(_event.y)
+            selection = (row,) if row else ()
+        if not selection:
+            return
+        entry = self.router_directory_entries[int(selection[0])]
+        path = posixpath.join(self.folder_history[self.folder_index], entry.filename)
+        if stat.S_ISDIR(entry.st_mode):
+            self.file_path_var.set(path)
+            self.load_router_directory()
+            return
+        if not stat.S_ISREG(entry.st_mode):
+            self.open_file_status_var.set("Открывать можно только обычные файлы и каталоги.")
+            return
+        try:
+            ssh = self.require_connection()
+        except Exception as exc:
+            self.open_file_status_var.set(str(exc))
+            return
+        self.open_file_status_var.set(f"Открываю {path}…")
+
+        def worker():
+            try:
+                resolved_path = ssh.resolve_file_path(path)
+                content, mode = ssh.read_text_file(resolved_path)
+                self.root.after(0, lambda: self.finish_open_router_file(resolved_path, content, mode, None))
+            except Exception as exc:
+                self.root.after(0, lambda error=str(exc): self.finish_open_router_file(path, "", None, error))
+
+        threading.Thread(target=worker, daemon=True).start()
+        return "break"
+
+    def finish_open_router_file(self, path: str, content: str, mode: int | None, error: str | None) -> None:
+        if error:
+            self.open_file_status_var.set(f"Не удалось открыть файл: {error}")
+            return
+        self.file_editor.delete("1.0", "end")
+        self.file_editor.insert("1.0", content)
+        self.open_file_path = path
+        self.editor_title.configure(text=path)
+        self.open_file_mode = mode
+        permissions = stat.filemode(mode) if mode is not None else ""
+        self.open_file_status_var.set(f"Открыт: {path}  {permissions}")
+
+    def save_router_file(self) -> None:
+        if not self.open_file_path:
+            self.open_file_status_var.set("Сначала открой текстовый файл из списка.")
+            return
+        try:
+            ssh = self.require_connection()
+            content = self.file_editor.get("1.0", "end-1c")
+            path = self.open_file_path
+            mode = self.open_file_mode
+        except Exception as exc:
+            self.open_file_status_var.set(str(exc))
+            return
+        self.open_file_status_var.set(f"Сохраняю {path}…")
+
+        def worker():
+            try:
+                ssh.write_text_file(path, content, mode)
+                self.root.after(0, lambda: self.open_file_status_var.set(f"Сохранено: {path}"))
+            except Exception as exc:
+                self.root.after(0, lambda error=str(exc): self.open_file_status_var.set(f"Не удалось сохранить: {error}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def check_proxy_status(self) -> None:
+        if self.proxy_status_running:
+            return
+        try:
+            ssh = self.require_connection()
+        except Exception as exc:
+            self.proxy_status_var.set(str(exc))
+            return
+        self.proxy_status_running = True
+        self.proxy_status_var.set("Проверяю процессы и порты…")
+        command = (
+            "printf 'engine='; cat /opt/proxy-rules/current_engine; "
+            "if netstat -lnp 2>/dev/null | grep -q ':10808 '; then echo xray=up; else echo xray=down; fi; "
+            "if netstat -lnp 2>/dev/null | grep -q ':10810 '; then echo hysteria=up; else echo hysteria=down; fi; "
+            "if pidof redsocks >/dev/null 2>&1; then echo redsocks=up; else echo redsocks=down; fi; "
+            "if netstat -lnp 2>/dev/null | grep -q ':10054 '; then echo discord=up; else echo discord=down; fi; "
+            "if [ -x /etc/init.d/zapret ]; then "
+            "if /etc/init.d/zapret status >/dev/null 2>&1 || pgrep -f '[n]fqws|[t]pws|[d]esync' >/dev/null 2>&1; then echo zapret=up; else echo zapret=down; fi; "
+            "elif pgrep -f '[n]fqws|[t]pws|[d]esync' >/dev/null 2>&1; then echo zapret=running-no-init-script; "
+            "else echo zapret=not-installed; fi"
+        )
+
+        def worker():
+            try:
+                status, out, err = ssh.run(command, timeout=10)
+                if status:
+                    raise RuntimeError((err or out).strip() or "Не удалось определить состояние сервисов.")
+                values = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+                engine = values.get("engine", "unknown").strip()
+                main_service = values.get(engine, "unknown")
+                result = (
+                    f"Основной: {engine} ({'работает' if main_service == 'up' else 'не отвечает на порту'}); "
+                    f"Xray: {values.get('xray', 'unknown')}; Hysteria: {values.get('hysteria', 'unknown')}; "
+                    f"redsocks: {values.get('redsocks', 'unknown')}; Discord: {values.get('discord', 'unknown')}; "
+                    f"zapret: {values.get('zapret', 'unknown')}"
+                )
+                self.root.after(0, lambda: self.finish_proxy_status(result, None))
+            except Exception as exc:
+                self.root.after(0, lambda error=str(exc): self.finish_proxy_status(None, error))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def finish_proxy_status(self, result: str | None, error: str | None) -> None:
+        self.proxy_status_running = False
+        self.proxy_status_var.set(f"Ошибка проверки: {error}" if error else result or "Статус недоступен")
+
+    def restart_active_proxy(self) -> None:
+        try:
+            ssh = self.require_connection()
+            engine = ssh.read_file("/opt/proxy-rules/current_engine").strip()
+            if engine == "xray":
+                command = "/etc/init.d/xray-manual restart && /opt/proxy-rules/switch-proxy.sh xray"
+            elif engine == "hysteria":
+                command = "/etc/init.d/hysteria-manual restart && /opt/proxy-rules/switch-proxy.sh hysteria"
+            else:
+                raise RuntimeError(f"Неизвестный активный прокси-движок: {engine or 'пусто'}")
+        except Exception as exc:
+            self.proxy_status_var.set(f"Не удалось подготовить перезапуск: {exc}")
+            return
+        self.proxy_status_var.set(f"Перезапускаю {engine}…")
+
+        def worker():
+            try:
+                status, out, err = ssh.run(command, timeout=35)
+                if status:
+                    raise RuntimeError((err or out).strip() or f"Не удалось перезапустить {engine}.")
+                self.root.after(0, lambda: self.finish_proxy_restart(engine, None))
+            except Exception as exc:
+                self.root.after(0, lambda error=str(exc): self.finish_proxy_restart(engine, error))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def finish_proxy_restart(self, engine: str, error: str | None) -> None:
+        if error:
+            self.proxy_status_var.set(f"Перезапуск {engine} не удался: {error}")
+            return
+        self.proxy_status_var.set(f"{engine} перезапущен. Проверяю состояние…")
+        self.check_proxy_status()
+
+    def router_backups(self):
+        try:
+            ssh = self.require_connection()
+            if self.ping_running or self.auto_cancel is not None or self.console_busy:
+                raise RuntimeError("Останови автовыбор и дождись завершения текущей команды.")
+        except Exception as exc:
+            messagebox.showinfo("Резервные копии", str(exc))
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Резервные копии Flint 2")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill="both", expand=True)
+        status = tk.StringVar(value="Сохраняются настройки роутера и файлы маршрутизации. Перед экспериментом отдельно скачай образ текущей прошивки. Для восстановления нужны тот же роутер, та же версия прошивки и эта учётная запись Windows на этом ПК.")
+        ttk.Label(frame, textvariable=status, wraplength=540, justify="left").pack(anchor="w", pady=8)
+        buttons = []
+
+        def start(load):
+            opts = dict(parent=dialog, filetypes=[("Резервная копия Flint 2", "*.flintbackup")])
+            path = (filedialog.askopenfilename(**opts) if load else filedialog.asksaveasfilename(
+                **opts, defaultextension=".flintbackup", initialfile=datetime.now().strftime("Flint2-%Y-%m-%d_%H-%M-%S.flintbackup")))
+            if not path:
+                return
+            if load and not messagebox.askyesno("Восстановить копию?", f"{path}\n\nТекущие настройки сети, Wi-Fi, пароли и файлы прокси будут заменены. Продолжить?", parent=dialog):
+                return
+            for b in buttons:
+                b.state(["disabled"])
+            dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+            status.set("Восстанавливаю файлы…" if load else "Сохраняю резервную копию на ПК…")
+
+            def finish(result):
+                status.set(result[:900] + ("… Полный список в журнале." if len(result) > 900 else ""))
+                self.log(result)
+                for b in buttons:
+                    b.state(["!disabled"])
+                dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+
+            def worker():
+                try:
+                    result = (router_backup.restore if load else router_backup.capture)(ssh, path, SubscriptionVault._crypt)
+                except Exception as exc:
+                    result = "Не удалось завершить операцию: " + str(exc)
+                self.root.after(0, finish, result)
+            threading.Thread(target=worker, daemon=True).start()
+
+        for title, load in [("Сохранить на ПК…", False), ("Восстановить из файла…", True)]:
+            b = ttk.Button(frame, text=title, command=lambda restore=load: start(restore))
+            b.pack(side="left", padx=4)
+            buttons.append(b)
+
+    def routing_setup(self):
+        try:
+            ssh = self.require_connection()
+        except Exception as exc:
+            messagebox.showinfo("Настройка маршрутизации", str(exc))
+            return
+        if self.ping_running:
+            messagebox.showinfo("Настройка маршрутизации", "Сначала останови автовыбор или дождись окончания замера.")
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Маршрутизация Flint 2")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=12)
+        frame.pack(fill="both", expand=True)
+        status = tk.StringVar()
+        ttk.Label(frame, textvariable=status, wraplength=510, justify="left").pack(anchor="w", pady=8)
+        buttons = []
+
+        def start(action):
+            if action == "install" and not messagebox.askyesno("Восстановить маршрутизацию?",
+                    "Установить недостающие компоненты из комплекта этого ПК и перезапустить службы DNS и прокси?", parent=dialog):
+                return
+            for button in buttons:
+                button.state(["disabled"])
+            dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+            status.set("Идёт проверка…" if action == "check" else "Идёт операция. Дождись завершения…")
+
+            def worker():
+                try:
+                    if action == "check":
+                        missing = routing_recovery.missing(ssh)
+                        result = "Требуется настроить: " + ", ".join(missing) if missing else routing_recovery.READY
+                    else:
+                        operation = routing_recovery.install if action == "install" else routing_recovery.capture
+                        result = operation(ssh, SubscriptionVault._crypt)
+                    if action == "install":
+                        engine = ssh.read_file("/opt/proxy-rules/current_engine").strip()
+                        domains = domains_from_dnsmasq(ssh.read_file(DNSMASQ_PATH))
+                        self.root.after(0, self.routing_restored, engine, domains)
+                except Exception as exc:
+                    result = str(exc)
+                self.root.after(0, finish, result)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def finish(result):
+            status.set(result)
+            for button in buttons:
+                button.state(["!disabled"])
+            dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
+
+        for title, action in [("Проверить", "check"), ("Сохранить комплект на ПК", "capture"),
+                              ("Установить недостающее", "install")]:
+            button = ttk.Button(frame, text=title, command=lambda a=action: start(a))
+            button.pack(side="left", padx=3)
+            buttons.append(button)
+        start("check")
+
+    def routing_restored(self, engine, domains):
+        self.engine_var.set(f"Основной прокси: {engine}")
+        self.domains = domains
+        self.refresh_domains()
+        self.check_proxy_status()
+
+    def connect_router(self) -> None:
+        if self.ping_running:
+            messagebox.showinfo("Идёт замер", "Дождись завершения проверки серверов, затем переподключайся.")
+            return
+        self.status_var.set("Подключаюсь…")
+        self.root.update_idletasks()
+        try:
+            if self.ssh:
+                self.ssh.close()
+            password = self.password_var.get()
+            self.auto_current = None
+            self.stop_pinned()
+            self.ssh = RouterSSH(self.host_var.get().strip(), self.user_var.get().strip(), password)
+            if self.remember_password_var.get():
+                try:
+                    RouterPasswordVault.save(password)
+                    self.log("Пароль сохранён в зашифрованном хранилище Windows.")
+                except Exception as exc:
+                    self.log(f"Не удалось сохранить пароль: {exc}")
+                    messagebox.showwarning("Пароль не сохранён", f"Подключение работает, но сохранить пароль не удалось:\n{exc}")
+            self.password_var.set("")
+            engine = self.ssh.run("if [ -f /opt/proxy-rules/current_engine ]; then cat /opt/proxy-rules/current_engine; fi")[1].strip()
+            self.engine_var.set(f"Основной прокси: {engine or 'не определён'}")
+            dnsmasq = self.ssh.run("if [ -f /etc/dnsmasq.conf ]; then cat /etc/dnsmasq.conf; fi")[1]
+            self.domains = domains_from_dnsmasq(dnsmasq)
+            self.refresh_domains()
+            self.status_var.set(f"Подключено к {self.host_var.get().strip()}")
+            self.log("Подключение установлено; домены загружены с роутера." if engine else
+                     "SSH подключён. Открой «Настройка маршрутизации» для установки компонентов.")
+            self.stats_previous = None
+            self.stats_previous_time = None
+            self.refresh_stats()
+            self.check_proxy_status()
+            self.load_router_directory()
+        except Exception as exc:
+            self.status_var.set("Ошибка подключения")
+            self.log(str(exc))
+            messagebox.showerror("Ошибка подключения", str(exc))
+
+    def remember_password_changed(self) -> None:
+        if self.remember_password_var.get():
+            if not self.password_var.get():
+                self.remember_password_var.set(False)
+                messagebox.showinfo("Введи пароль", "Пароль сохранится после успешного подключения к роутеру.")
+            else:
+                self.status_var.set("Пароль будет сохранён после успешного подключения")
+            return
+        try:
+            RouterPasswordVault.delete()
+            self.log("Сохранённый пароль удалён.")
+        except Exception as exc:
+            self.remember_password_var.set(True)
+            self.log(f"Не удалось удалить сохранённый пароль: {exc}")
+            messagebox.showerror("Не удалось удалить пароль", str(exc))
+
+    def toggle_stats_auto(self) -> None:
+        if self.stats_auto_var.get():
+            self.schedule_stats(0)
+        elif self.stats_after_id is not None:
+            self.root.after_cancel(self.stats_after_id)
+            self.stats_after_id = None
+
+    def schedule_stats(self, delay_ms: int = 5000) -> None:
+        if self.stats_after_id is not None:
+            self.root.after_cancel(self.stats_after_id)
+            self.stats_after_id = None
+        if self.stats_auto_var.get():
+            self.stats_after_id = self.root.after(delay_ms, self.refresh_stats)
+
+    def refresh_stats(self) -> None:
+        self.stats_after_id = None
+        if self.stats_running:
+            return
+        try:
+            ssh = self.require_connection()
+        except Exception as exc:
+            self.stats_status_var.set(str(exc))
+            return
+        self.stats_running = True
+        self.stats_status_var.set("Считываю метрики…")
+        command = (
+            "printf '__CPU__\\n'; head -n 1 /proc/stat; "
+            "printf '__MEM__\\n'; awk '/^(MemTotal|MemAvailable|MemFree|Buffers|Cached):/ {print}' /proc/meminfo; "
+            "printf '__LOAD__\\n'; cat /proc/loadavg; "
+            "printf '__UPTIME__\\n'; cat /proc/uptime; "
+            "printf '__DISK__\\n'; df -Pk /overlay | tail -n 1; "
+            "printf '__WAN__\\n'; ip route get 1.1.1.1 2>/dev/null; "
+            "printf '__NET__\\n'; cat /proc/net/dev"
+        )
+
+        def read_stats():
+            try:
+                status, out, err = ssh.run(command, timeout=12)
+                if status:
+                    raise RuntimeError((err or out).strip() or "Роутер не вернул статистику.")
+                snapshot = parse_router_stats(out)
+                self.root.after(0, lambda: self.finish_stats(snapshot, None))
+            except Exception as exc:
+                self.root.after(0, lambda error=str(exc): self.finish_stats(None, error))
+
+        threading.Thread(target=read_stats, daemon=True).start()
+
+    @staticmethod
+    def format_bytes(value: float) -> str:
+        units = ("Б", "КиБ", "МиБ", "ГиБ", "ТиБ")
+        size = float(value)
+        for unit in units:
+            if size < 1024 or unit == units[-1]:
+                return f"{size:.1f} {unit}"
+            size /= 1024
+        return f"{size:.1f} ТиБ"
+
+    def finish_stats(self, snapshot: dict | None, error: str | None) -> None:
+        self.stats_running = False
+        if error:
+            self.stats_status_var.set(f"Ошибка чтения: {error}")
+            self.schedule_stats()
+            return
+        now = time.monotonic()
+        previous = self.stats_previous
+        elapsed = now - self.stats_previous_time if previous and self.stats_previous_time else 0
+
+        cpu_text = "— (ожидаю следующий замер)"
+        if previous and elapsed > 0:
+            total_delta = snapshot["cpu_total"] - previous["cpu_total"]
+            idle_delta = snapshot["cpu_idle"] - previous["cpu_idle"]
+            if total_delta > 0 and idle_delta >= 0:
+                cpu_text = f"{max(0.0, min(100.0, 100 * (total_delta - idle_delta) / total_delta)):.1f}%"
+        total_mem = snapshot["memory_total_kb"]
+        available_mem = min(snapshot["memory_available_kb"], total_mem) if total_mem else 0
+        used_mem = max(0, total_mem - available_mem)
+        memory_text = f"{self.format_bytes(used_mem * 1024)} / {self.format_bytes(total_mem * 1024)} ({100 * used_mem / total_mem:.1f}%); свободно {self.format_bytes(available_mem * 1024)}" if total_mem else "—"
+        load_text = " / ".join(snapshot["load"]) if len(snapshot["load"]) >= 3 else "—"
+        uptime = int(snapshot["uptime_seconds"])
+        days, remainder = divmod(uptime, 86400)
+        hours, remainder = divmod(remainder, 3600)
+        minutes = remainder // 60
+        uptime_text = f"{days} д {hours} ч {minutes} мин" if days else f"{hours} ч {minutes} мин"
+        disk = snapshot["disk_parts"]
+        disk_text = "—"
+        if len(disk) >= 6:
+            disk_text = f"занято {self.format_bytes(int(disk[2]) * 1024)} / {self.format_bytes(int(disk[1]) * 1024)} ({disk[4]}); свободно {self.format_bytes(int(disk[3]) * 1024)}"
+
+        self.stats_vars["cpu"].set(cpu_text)
+        self.stats_vars["memory"].set(memory_text)
+        self.stats_vars["load"].set(load_text)
+        self.stats_vars["uptime"].set(uptime_text)
+        self.stats_vars["disk"].set(disk_text)
+        self.stats_network.delete(*self.stats_network.get_children())
+        rates = {}
+        if previous and elapsed > 0:
+            for name, (rx, tx) in snapshot["network"].items():
+                old = previous["network"].get(name)
+                if old and rx >= old[0] and tx >= old[1]:
+                    rates[name] = ((rx - old[0]) * 8 / elapsed / 1_000_000, (tx - old[1]) * 8 / elapsed / 1_000_000)
+        interfaces = []
+        wan = snapshot["wan_interface"]
+        if wan:
+            interfaces.append(("WAN", wan))
+        interfaces.append(("LAN", "br-lan"))
+        added = set()
+        for label, interface in interfaces:
+            if interface in added:
+                continue
+            added.add(interface)
+            rx_rate, tx_rate = rates.get(interface, (None, None))
+            rx_text = f"{rx_rate:.2f} Мбит/с" if rx_rate is not None else "—"
+            tx_text = f"{tx_rate:.2f} Мбит/с" if tx_rate is not None else "—"
+            self.stats_network.insert("", "end", values=(f"{label} ({interface})", rx_text, tx_text))
+        self.stats_previous = snapshot
+        self.stats_previous_time = now
+        self.stats_status_var.set(f"Последнее обновление: {datetime.now().strftime('%H:%M:%S')}; частота: 5 с")
+        self.schedule_stats()
+
+    def load_profiles(self) -> None:
+        if self.ping_running:
+            messagebox.showinfo("Идёт замер", "Дождись завершения проверки серверов перед загрузкой другой подписки.")
+            return
+        raw = self.profile_text.get("1.0", "end").strip()
+        try:
+            self.active_subscription_ids = []
+            self.set_profiles(parse_profiles(raw))
+            self.log(f"Загружено профилей: {len(self.profiles)}")
+        except Exception as exc:
+            self.profiles = []
+            self.profile_combo["values"] = []
+            self.log(str(exc))
+            messagebox.showerror("Профиль не загружен", str(exc))
+
+    def set_profiles(self, profiles: list[dict]) -> None:
+        self.profiles = profiles
+        self.profile_combo["values"] = [self.profile_label(item) for item in self.profiles]
+        if self.profiles:
+            self.profile_combo.current(0)
+        else:
+            self.profile_combo.set("")
+
+    def save_subscription_store(self) -> None:
+        SubscriptionVault.save(self.subscriptions)
+        self.subscription_load_error = None
+
+    def refresh_subscription_list(self, selection_ids: list[str] | None = None) -> None:
+        if not hasattr(self, "subscription_list"):
+            return
+        selection_ids = selection_ids or []
+        self.subscription_list.delete(0, "end")
+        for index, subscription in enumerate(self.subscriptions):
+            count = len(subscription.get("profiles", []))
+            updated = subscription.get("updated_at")
+            when = updated.replace("T", " ")[:16] if updated else "ещё не обновлялась"
+            failed = " · ошибка обновления" if subscription.get("last_error") else ""
+            self.subscription_list.insert("end", f"{subscription['name']} · {count} серверов · {when}{failed}")
+            if subscription.get("id") in selection_ids:
+                self.subscription_list.selection_set(index)
+        if not self.subscriptions:
+            self.subscription_status_var.set("Подписок пока нет")
+        elif not self.subscription_busy:
+            self.subscription_status_var.set(f"Сохранено подписок: {len(self.subscriptions)}")
+
+    def selected_subscription_ids(self) -> list[str]:
+        return [self.subscriptions[i]["id"] for i in self.subscription_list.curselection()]
+
+    def add_subscription(self) -> None:
+        if self.subscription_load_error:
+            messagebox.showerror("Хранилище недоступно", "Не удалось открыть прежние подписки. Чтобы случайно не затереть их, сначала восстанови или удали файл хранилища вручную.")
+            return
+        if self.subscription_busy:
+            messagebox.showinfo("Идёт обновление", "Подожди, пока завершится текущее обновление подписок.")
+            return
+        url = self.subscription_url_var.get().strip()
+        name = self.subscription_name_var.get().strip()
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            messagebox.showerror("Проверь ссылку", "Вставь полную ссылку подписки, начинающуюся с https:// или http://.")
+            return
+        if len(url) > 4096:
+            messagebox.showerror("Слишком длинная ссылка", "Ссылка подписки превышает 4096 символов.")
+            return
+        if any(item.get("url") == url for item in self.subscriptions):
+            messagebox.showinfo("Уже добавлена", "Такая ссылка уже есть в списке. Выбери её и нажми «Обновить выбранные».")
+            return
+        if not name:
+            name = parsed.hostname
+        subscription = {"id": str(uuid.uuid4()), "name": name[:80], "url": url, "profiles": [], "updated_at": None}
+        self.subscriptions.append(subscription)
+        self.active_subscription_ids = [subscription["id"]]
+        try:
+            self.save_subscription_store()
+        except Exception as exc:
+            self.subscriptions.remove(subscription)
+            messagebox.showerror("Не удалось сохранить", str(exc))
+            return
+        self.subscription_name_var.set("")
+        self.subscription_url_var.set("")
+        self.refresh_subscription_list([subscription["id"]])
+        self.update_subscriptions([subscription["id"]])
+
+    def update_selected_subscriptions(self) -> None:
+        selected = self.selected_subscription_ids()
+        if not selected:
+            messagebox.showinfo("Выбери подписку", "Отметь одну или несколько подписок в списке.")
+            return
+        self.update_subscriptions(selected)
+
+    def update_all_subscriptions(self) -> None:
+        if not self.subscriptions:
+            messagebox.showinfo("Нет подписок", "Сначала добавь ссылку подписки.")
+            return
+        self.update_subscriptions([item["id"] for item in self.subscriptions])
+
+    def update_subscriptions(self, subscription_ids: list[str]) -> None:
+        if self.subscription_busy:
+            return
+        selected = [item.copy() for item in self.subscriptions if item["id"] in subscription_ids]
+        if not selected:
+            return
+        self.subscription_busy = True
+        self.subscription_status_var.set(f"Обновляю {len(selected)} подписок…")
+
+        def fetch_all():
+            results = {}
+            for index, item in enumerate(selected):
+                self.root.after(0, lambda i=index, sub=item: self.subscription_status_var.set(f"Обновляю {i + 1}/{len(selected)}: {sub['name']}…"))
+                try:
+                    profiles = parse_profiles(item["url"])
+                    results[item["id"]] = (profiles, None)
+                except Exception as exc:
+                    detail = str(exc).replace(item["url"], "[адрес подписки]")
+                    results[item["id"]] = (None, f"{type(exc).__name__}: {detail}")
+            self.root.after(0, lambda: self.finish_subscription_updates(results, subscription_ids))
+
+        threading.Thread(target=fetch_all, daemon=True).start()
+
+    def finish_subscription_updates(self, results: dict, requested_ids: list[str]) -> None:
+        self.subscription_busy = False
+        successes = 0
+        failures = 0
+        for subscription in self.subscriptions:
+            result = results.get(subscription["id"])
+            if result is None:
+                continue
+            profiles, error = result
+            if error:
+                subscription["last_error"] = error
+                failures += 1
+            else:
+                subscription["profiles"] = profiles
+                subscription["updated_at"] = datetime.now(timezone.utc).astimezone().isoformat(timespec="minutes")
+                subscription.pop("last_error", None)
+                successes += 1
+        store_saved = True
+        try:
+            self.save_subscription_store()
+        except Exception as exc:
+            store_saved = False
+            self.log(f"Не удалось сохранить обновлённый кэш подписок: {exc}")
+        self.refresh_subscription_list(requested_ids)
+        saved_text = "Кэш сохранён локально." if store_saved else "Кэш не удалось сохранить на диск."
+        self.subscription_status_var.set(f"Обновлено: {successes}; ошибок: {failures}. {saved_text}")
+        self.log(f"Обновление подписок завершено: успешно {successes}, с ошибкой {failures}.")
+        if any(item["id"] in self.active_subscription_ids for item in self.subscriptions):
+            self.load_cached_subscriptions(self.active_subscription_ids)
+
+    def use_selected_subscriptions(self) -> None:
+        selected = self.selected_subscription_ids()
+        if not selected:
+            messagebox.showinfo("Выбери подписки", "Отметь одну или несколько подписок, чтобы показать их серверы.")
+            return
+        self.load_cached_subscriptions(selected)
+
+    def load_cached_subscriptions(self, subscription_ids: list[str]) -> None:
+        profiles = []
+        for subscription in self.subscriptions:
+            if subscription["id"] not in subscription_ids:
+                continue
+            for saved in subscription.get("profiles", []):
+                profile = json.loads(json.dumps(saved))
+                profile["subscription_id"] = subscription["id"]
+                profile["name"] = f"{subscription['name']} / {profile['name']}"
+                profiles.append(profile)
+        if not profiles:
+            self.subscription_status_var.set("В выбранных подписках нет кэшированных серверов. Обнови их.")
+            return
+        self.active_subscription_ids = list(subscription_ids)
+        self.set_profiles(profiles)
+        self.ping_var.set("Профили загружены из локального кэша подписок")
+        self.log(f"Показано серверов из подписок: {len(profiles)}")
+
+    def remove_subscriptions(self) -> None:
+        if self.subscription_busy:
+            messagebox.showinfo("Идёт обновление", "Дождись завершения обновления перед удалением подписки.")
+            return
+        ids = set(self.selected_subscription_ids())
+        if not ids:
+            messagebox.showinfo("Выбери подписку", "Отметь подписки, которые нужно удалить.")
+            return
+        self.subscriptions = [item for item in self.subscriptions if item["id"] not in ids]
+        self.active_subscription_ids = [item for item in self.active_subscription_ids if item not in ids]
+        try:
+            self.save_subscription_store()
+        except Exception as exc:
+            messagebox.showerror("Не удалось сохранить", str(exc))
+            return
+        self.refresh_subscription_list()
+        if not self.active_subscription_ids:
+            self.set_profiles([])
+        self.log(f"Удалено подписок: {len(ids)}")
+
+    @staticmethod
+    def profile_label(profile: dict) -> str:
+        ping = profile.get("ping_ms")
+        suffix = f" — {ping:.0f} мс туннель" if isinstance(ping, (int, float)) else ""
+        kind = {
+            "hysteria2": "Hysteria 2", "vless": "VLESS", "vmess": "VMess",
+            "trojan": "Trojan", "shadowsocks": "Shadowsocks", "socks": "SOCKS", "http": "HTTP",
+        }.get(profile.get("protocol"), str(profile.get("protocol", "proxy")).upper())
+        return f"[{kind}] {profile['name']}{suffix}"
+
+    @staticmethod
+    def profile_key(profile):
+        return json.dumps(profile.get("outbound") or profile.get("uri"), sort_keys=True)
+
+    def toggle_auto(self):
+        if self.auto_cancel is not None:
+            self.auto_cancel.set()
+            self.auto_status.set("Останавливаю после текущей операции…")
+            return
+        try:
+            ssh = self.require_connection()
+            interval = int(self.auto_minutes.get())
+            if not 1 <= interval <= 1440:
+                raise ValueError("Интервал должен быть от 1 до 1440 минут.")
+            if self.ping_running:
+                raise ValueError("Дождись окончания ручного замера.")
+            if not any(s.get("profiles") for s in self.subscriptions):
+                raise ValueError("Сначала обнови хотя бы одну подписку.")
+        except Exception as exc:
+            messagebox.showerror("Автовыбор", str(exc))
+            return
+        cancel = self.auto_cancel = threading.Event()
+        self.ping_running = True
+        self.auto_button.configure(text="Остановить автовыбор")
+
+        def run():
+            try:
+                while not cancel.is_set():
+                    profiles = {self.profile_key(p): p for sub in list(self.subscriptions)
+                                for p in sub.get("profiles", [])}
+                    best = None
+                    for index, (key, profile) in enumerate(profiles.items(), 1):
+                        if cancel.is_set():
+                            return
+                        self.root.after(0, self.auto_status.set, f"Замер {index}/{len(profiles)}")
+                        try:
+                            delay = ssh.measure_proxy_latency(profile)
+                        except Exception:
+                            continue
+                        if best is None or delay < best[0]:
+                            best = delay, key, profile
+                    if cancel.is_set():
+                        return
+                    result = "Нет доступных серверов."
+                    if best:
+                        delay, key, profile = best
+                        if key != self.auto_current:
+                            self.switch_general(ssh, profile)
+                            self.auto_current = key
+                            engine = "hysteria" if profile.get("protocol") == "hysteria2" else "xray"
+                            self.root.after(0, self.engine_var.set, f"Основной прокси: {engine}")
+                        result = f"{profile['name']} — {delay:.0f} мс."
+                    self.root.after(0, self.auto_status.set, f"{result} Следующий замер через {interval} мин.")
+                    cancel.wait(interval * 60)
+            except Exception as exc:
+                self.root.after(0, self.log, f"Автовыбор остановлен: {exc}")
+            finally:
+                self.root.after(0, finished)
+
+        def finished():
+            self.auto_cancel = None
+            self.ping_running = False
+            self.auto_button.configure(text="Запустить автовыбор")
+            self.auto_status.set("Автовыбор остановлен.")
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def start_pinned(self):
+        from pinned_proxy import PinnedProxy
+        try:
+            ssh = self.require_connection()
+            profile = self.selected_profile()
+            if self.pinned:
+                raise ValueError("Сначала отключи прежний постоянный сервер.")
+            self.pinned = PinnedProxy(ssh.transport, profile)
+            self.fixed_label.set(f"{profile['name']} · SOCKS5 для выбранных приложений: 127.0.0.1:19882")
+        except Exception as exc:
+            messagebox.showerror("Постоянный сервер", str(exc))
+
+    def stop_pinned(self):
+        if self.pinned:
+            self.pinned.close()
+            self.pinned = None
+            self.fixed_label.set("Постоянный сервер отключён.")
+
+    def open_pinned_browser(self):
+        if not self.pinned:
+            messagebox.showinfo("Постоянный сервер", "Сначала закрепи сервер.")
+            return
+        path = filedialog.askopenfilename(title="Выбери chrome.exe или msedge.exe",
+                                          filetypes=[("Браузер", "*.exe")])
+        if not path:
+            return
+        name = os.path.basename(path).lower()
+        if name not in {"chrome.exe", "msedge.exe"}:
+            messagebox.showerror("Выбор браузера", "Этот запуск поддерживает Chrome и Edge.")
+            return
+        directory = os.path.join(os.environ["LOCALAPPDATA"], "FlintProxyManager", name + "-profile")
+        try:
+            subprocess.Popen([path, "--user-data-dir=" + directory,
+                              "--proxy-server=socks5://127.0.0.1:19882", "--new-window"])
+        except OSError as exc:
+            messagebox.showerror("Запуск браузера", str(exc))
+
+    def ping_profiles(self) -> None:
+        if not self.profiles:
+            messagebox.showinfo("Нет серверов", "Сначала загрузи профили или подписку.")
+            return
+        if self.ping_running:
+            return
+        try:
+            ssh = self.require_connection()
+        except Exception as exc:
+            messagebox.showerror("Нужен роутер", str(exc))
+            return
+        profiles = list(self.profiles)
+        self.ping_running = True
+        self.ping_var.set(f"Проверяю {len(profiles)} серверов через Flint 2 до 1.1.1.1…")
+        self.root.update_idletasks()
+
+        def measure():
+            results = {}
+            for index, profile in enumerate(profiles):
+                self.root.after(0, lambda i=index, p=profile: self.ping_var.set(f"Проверяю {i + 1}/{len(profiles)}: {p['name']}…"))
+                try:
+                    results[index] = ssh.measure_proxy_latency(profile)
+                except Exception as exc:
+                    results[index] = str(exc)
+            self.root.after(0, lambda: self.finish_ping(results))
+
+        threading.Thread(target=measure, daemon=True).start()
+
+    def finish_ping(self, results: dict[int, float | str]) -> None:
+        self.ping_running = False
+        for index, result in results.items():
+            if isinstance(result, float):
+                self.profiles[index]["ping_ms"] = result
+            else:
+                self.profiles[index].pop("ping_ms", None)
+                self.profiles[index]["ping_error"] = result
+        self.profile_combo["values"] = [self.profile_label(item) for item in self.profiles]
+        good = [(profile["ping_ms"], index) for index, profile in enumerate(self.profiles) if "ping_ms" in profile]
+        if good:
+            latency, index = min(good)
+            self.profile_combo.current(index)
+            self.ping_var.set(f"Лучший доступный: {self.profiles[index]['name']} — {latency:.0f} мс через туннель. Он выбран.")
+            failures = len(self.profiles) - len(good)
+            if failures:
+                self.log(f"Задержка: {len(good)} ответили, {failures} недоступны. Выбран профиль с минимальной задержкой туннеля.")
+            else:
+                self.log(f"Задержка измерена для {len(good)} серверов; выбран минимум: {self.profiles[index]['name']} ({latency:.0f} мс через туннель).")
+        else:
+            self.ping_var.set("Нет доступных серверов — проверь интернет или параметры профилей.")
+            failures = []
+            for profile in self.profiles:
+                lines = str(profile.get("ping_error") or "ошибка без подробностей").splitlines()
+                failures.append(f"{profile['name']}: {(lines or ['ошибка без подробностей'])[0][:220]}")
+            detail = "\n".join(failures[:3])
+            self.log("Проверка задержки не прошла ни для одного профиля. Причины: " + detail)
+            self.ping_var.set("Замер не удался. Подробная причина записана внизу окна.")
+
+    def selected_profile(self) -> dict:
+        index = self.profile_combo.current()
+        if index < 0 or index >= len(self.profiles):
+            raise RuntimeError("Сначала загрузи профиль и выбери сервер.")
+        return self.profiles[index]
+
+    def apply_discord(self) -> None:
+        try:
+            ssh = self.require_connection()
+            profile = self.selected_profile()
+            if profile.get("protocol") != "vless":
+                raise RuntimeError("Для отдельного Discord Voice сейчас можно выбрать только VLESS.")
+            ssh.write_temp("discord.json", discord_config(profile))
+            command = (
+                "xray run -test -c /tmp/flint-proxy-manager-discord.json && "
+                "cp /tmp/flint-proxy-manager-discord.json /etc/xray_discord/config.json && "
+                "chmod 600 /etc/xray_discord/config.json && /etc/init.d/xray-discord restart"
+            )
+            status, out, err = ssh.run(command)
+            if status:
+                raise RuntimeError((err or out).strip() or "Роутер не применил профиль Discord.")
+            self.log(f"Discord Voice обновлён: {profile['name']}")
+            messagebox.showinfo("Готово", "Профиль Discord Voice применён. Остальной трафик не затронут.")
+        except Exception as exc:
+            self.log(str(exc))
+            messagebox.showerror("Не удалось применить профиль", str(exc))
+
+    def apply_general(self) -> None:
+        try:
+            ssh = self.require_connection()
+            profile = self.selected_profile()
+            if self.auto_cancel is not None:
+                raise RuntimeError("Сначала останови автовыбор.")
+            self.switch_general(ssh, profile)
+            self.auto_current = self.profile_key(profile)
+            self.engine_var.set("Основной прокси: " + ("hysteria" if profile.get("protocol") == "hysteria2" else "xray"))
+            label = self.profile_label(profile).split("]", 1)[0].lstrip("[")
+            self.log(f"Основной прокси переключён на {label}: {profile['name']}")
+            messagebox.showinfo("Готово", f"Основной прокси переведён на профиль {label}.")
+            self.check_proxy_status()
+        except Exception as exc:
+            self.log(str(exc))
+            messagebox.showerror("Не удалось применить профиль", str(exc))
+
+    def switch_general(self, ssh, profile):
+        if profile.get("protocol") == "hysteria2":
+            self.apply_hysteria_profile(ssh, profile)
+            return
+        ssh.write_temp("general.json", general_config(profile))
+        command = (
+            "xray run -test -c /tmp/flint-proxy-manager-general.json && "
+            "cp /etc/xray_manual/config.json /etc/xray_manual/config.json.proxy-manager-backup && "
+            "cp /tmp/flint-proxy-manager-general.json /etc/xray_manual/config.json && "
+            "chmod 600 /etc/xray_manual/config.json && "
+            "rm -f /tmp/flint-proxy-manager-general.json && "
+            "(/etc/init.d/xray-manual restart || { cp /etc/xray_manual/config.json.proxy-manager-backup /etc/xray_manual/config.json; /etc/init.d/xray-manual restart; exit 1; }) && "
+            "/opt/proxy-rules/switch-proxy.sh xray"
+        )
+        status, out, err = ssh.run(command, timeout=35)
+        if status:
+            raise RuntimeError((err or out).strip() or "Роутер не переключил основной прокси на Xray.")
+
+    def apply_hysteria_profile(self, ssh: RouterSSH, profile: dict) -> None:
+        original = ssh.read_file("/etc/hysteria/config.yaml")
+        updated = hysteria_config(original, profile)
+        ssh.write_temp("hysteria.yaml", updated)
+        command = (
+            "if ! cp /etc/hysteria/config.yaml /etc/hysteria/config.yaml.proxy-manager-backup; then exit 1; fi\n"
+            "if ! cp /tmp/flint-proxy-manager-hysteria.yaml /etc/hysteria/config.yaml; then cp /etc/hysteria/config.yaml.proxy-manager-backup /etc/hysteria/config.yaml; exit 1; fi\n"
+            "chmod 600 /etc/hysteria/config.yaml\n"
+            "rm -f /tmp/flint-proxy-manager-hysteria.yaml\n"
+            "if ! /etc/init.d/hysteria-manual restart; then cp /etc/hysteria/config.yaml.proxy-manager-backup /etc/hysteria/config.yaml; /etc/init.d/hysteria-manual restart; exit 1; fi\n"
+            "sleep 2\n"
+            "if ! pgrep -f '[h]ysteria client -c /etc/hysteria/config.yaml' >/dev/null; then cp /etc/hysteria/config.yaml.proxy-manager-backup /etc/hysteria/config.yaml; /etc/init.d/hysteria-manual restart; exit 1; fi\n"
+            "/opt/proxy-rules/switch-proxy.sh hysteria"
+        )
+        status, out, err = ssh.run(command, timeout=30)
+        if status:
+            raise RuntimeError((err or out).strip() or "Hysteria не запустилась; прежняя конфигурация восстановлена.")
+    def use_hysteria(self) -> None:
+        if self.auto_cancel is not None:
+            messagebox.showinfo("Автовыбор", "Сначала останови автовыбор.")
+            return
+        self.auto_current = None
+        try:
+            ssh = self.require_connection()
+            status, out, err = ssh.run("/opt/proxy-rules/switch-proxy.sh hysteria", timeout=20)
+            if status:
+                raise RuntimeError((err or out).strip() or "Не удалось вернуть Hysteria.")
+            self.engine_var.set("Основной прокси: hysteria")
+            self.log("Основной прокси возвращён на Hysteria.")
+            self.check_proxy_status()
+        except Exception as exc:
+            self.log(str(exc))
+            messagebox.showerror("Ошибка", str(exc))
+
+    def refresh_domains(self) -> None:
+        self.domain_list.delete(0, "end")
+        for domain in self.domains:
+            self.domain_list.insert("end", domain)
+
+    def paste_domains(self, _event=None):
+        try:
+            value = " ".join(self.root.clipboard_get().splitlines()).strip()
+        except tk.TclError:
+            value = ""
+        if not value:
+            self.domain_feedback.set("В буфере обмена нет текста.")
+            return "break"
+        entry = self.domain_entry
+        if entry.selection_present():
+            entry.delete("sel.first", "sel.last")
+        entry.insert("insert", value)
+        entry.focus_set()
+        self.domain_feedback.set("")
+        return "break"
+
+    def add_domain(self) -> None:
+        values = self.domain_var.get().split()
+        if not values:
+            self.domain_feedback.set("Введи или вставь домен.")
+            return
+        known = set(self.domains)
+        added = []
+        duplicates = []
+        for value in values:
+            try:
+                domain = valid_domain(value)
+            except ValueError as exc:
+                self.domain_feedback.set(f"Проверь «{value}». {exc}")
+                return
+            if domain in known:
+                if domain not in duplicates:
+                    duplicates.append(domain)
+            else:
+                known.add(domain)
+                added.append(domain)
+        if added:
+            self.domains = sorted(known)
+            self.refresh_domains()
+        parts = [f"Добавлено доменов: {len(added)}."] if added else []
+        if duplicates:
+            parts.append(f"Домен {duplicates[0]} уже добавлен." if len(duplicates) == 1
+                         else "Уже добавлены: " + ", ".join(duplicates) + ".")
+        self.domain_feedback.set(" ".join(parts))
+        self.domain_var.set("")
+
+    def check_video_host(self) -> None:
+        try:
+            ssh = self.require_connection()
+        except Exception as exc:
+            messagebox.showinfo("Проверка видеосервера", str(exc))
+            return
+        value = simpledialog.askstring("Проверка видеосервера", "Вставь имя видеосервера YouTube, ссылку или строку ошибки из Chrome:", parent=self.root)
+        if not value:
+            return
+        match = re.search(r"(?<![\w.-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:googlevideo\.com|youtube\.com)(?=[/:\s]|$)", value.lower())
+        if not match:
+            messagebox.showerror("Проверка видеосервера", "Нужно полное имя сервера под googlevideo.com или youtube.com.")
+            return
+        host = match.group()
+        url = f"https://{host}/generate_204"
+        self.video_check_button.state(["disabled"])
+        self.log(f"Проверяю {host}…")
+
+        def worker():
+            lines = [host]
+            try:
+                addresses = sorted({row[4][0] for row in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)})
+            except OSError as exc:
+                addresses = []
+                lines.append(f"DNS на ПК: {exc}")
+            for address in addresses:
+                try:
+                    status, out, err = ssh.run(f"ipset test ai_proxy {ipaddress.IPv4Address(address)} 2>&1", timeout=6)
+                    result = "есть в ai_proxy" if status == 0 else (out or err).strip() or "не удалось проверить ai_proxy"
+                    lines.append(f"IPv4 на ПК {address}: {result}")
+                except Exception as exc:
+                    lines.append(f"Проверка ai_proxy: {exc}")
+            try:
+                with urlopen(url, timeout=8) as response:
+                    lines.append(f"HTTPS с ПК: HTTP {response.status}")
+            except Exception as exc:
+                lines.append(f"HTTPS с ПК: {exc}")
+            try:
+                engine = ssh.read_file("/opt/proxy-rules/current_engine").strip()
+                port = {"xray": 10808, "hysteria": 10810}.get(engine)
+                if port is None:
+                    raise ValueError(f"Неизвестный основной прокси: {engine}")
+                status, out, err = ssh.run(f"curl -sS --max-time 8 --socks5-hostname 127.0.0.1:{port} -o /dev/null -w '%{{http_code}}' {shlex.quote(url)}", timeout=12)
+                lines.append(f"Через {engine}: " + ((err.strip() or "ошибка подключения") if status else f"HTTP {out.strip()}"))
+            except Exception as exc:
+                lines.append(f"Основной прокси: {exc}")
+            self.root.after(0, finish, "\n".join(lines))
+
+        def finish(report):
+            self.video_check_button.state(["!disabled"])
+            self.log(report)
+            messagebox.showinfo("Проверка видеосервера", report)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def add_youtube_domains(self) -> None:
+        youtube_domains = {
+            "googlevideo.com",
+            "youtube.com",
+            "youtubei.googleapis.com",
+            "youtube.googleapis.com",
+            "ytimg.com",
+        }
+        self.domains = sorted(set(self.domains) | youtube_domains)
+        self.refresh_domains()
+        self.log("Добавлены домены YouTube. Нажми «Применить список к роутеру», чтобы обновить маршрут.")
+
+    def remove_domains(self) -> None:
+        selected = list(self.domain_list.curselection())
+        for index in reversed(selected):
+            del self.domains[index]
+        self.refresh_domains()
+
+    def apply_domains(self) -> None:
+        try:
+            ssh = self.require_connection()
+            domains = sorted({valid_domain(domain) for domain in self.domains})
+            original = ssh.read_file(DNSMASQ_PATH)
+            updated = dnsmasq_with_domains(original, domains)
+            ssh.write_temp("dnsmasq.conf", updated)
+            command = (
+                "dnsmasq --test --conf-file=/tmp/flint-proxy-manager-dnsmasq.conf && "
+                "cp /tmp/flint-proxy-manager-dnsmasq.conf /etc/dnsmasq.conf && "
+                "/etc/init.d/dnsmasq restart"
+            )
+            status, out, err = ssh.run(command, timeout=30)
+            if status:
+                raise RuntimeError((err or out).strip() or "Роутер не применил список доменов.")
+            self.log(f"Список проксируемых сайтов обновлён: {len(domains)} доменов.")
+            messagebox.showinfo("Готово", f"Список применён: {len(domains)} доменов. DNS на роутере перезапущен.")
+        except Exception as exc:
+            self.log(str(exc))
+            messagebox.showerror("Не удалось обновить домены", str(exc))
+
+    def hide_window(self):
+        if self.tray:
+            self.root.withdraw()
+        else:
+            self.root.iconify()
+
+    def restore_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
+    def close(self) -> None:
+        if self.tray:
+            self.tray.close()
+            self.tray = None
+        if self.auto_cancel is not None:
+            self.auto_cancel.set()
+        self.stop_pinned()
+        if self.stats_after_id is not None:
+            self.root.after_cancel(self.stats_after_id)
+            self.stats_after_id = None
+        if self.ssh:
+            self.ssh.close()
+        self.root.destroy()
+
+
+def main() -> None:
+    root = tk.Tk()
+    ManagerApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--check-ssh"]:
+        if sys.stdout:
+            print(paramiko.__version__ if paramiko else SSH_IMPORT_ERROR)
+        sys.exit(0 if paramiko else 1)
+    main()
