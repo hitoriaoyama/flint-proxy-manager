@@ -5,6 +5,8 @@ import select
 import socketserver
 import threading
 
+from localization import tr
+
 
 class PinnedProxy:
     def __init__(self, transport, profile):
@@ -56,7 +58,7 @@ class PinnedProxy:
             self.session.exec_command(script)
             self.session.sendall(base64.b64encode(json.dumps(config).encode()) + b"\n")
             if self.session.makefile("rb").readline().strip() != b"READY":
-                raise RuntimeError("Не удалось запустить отдельный прокси на роутере. Проверь профиль и порт 19883.")
+                raise RuntimeError(tr("Не удалось запустить отдельный прокси на роутере. Проверь профиль и порт 19883."))
             threading.Thread(target=self.server.serve_forever, daemon=True).start()
         except BaseException:
             if self.session:

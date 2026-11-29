@@ -3,6 +3,8 @@ import ctypes as c
 from ctypes import wintypes as w
 from collections import deque
 
+from localization import tr
+
 
 class IconData(c.Structure):
     # NOTIFYICONDATAW version 1, sufficient for messages, an icon and tooltip.
@@ -60,7 +62,7 @@ class WindowsTray:
                              self.message, user.LoadIconW(None, 32512), title[:63])
         if not self.notify(0, c.byref(self.data)):
             self.close()
-            raise OSError("Windows не удалось добавить значок в область уведомлений.")
+            raise OSError(tr("Windows не удалось добавить значок в область уведомлений."))
         self.timer = root.after(150, self._poll)
 
     def _poll(self):
@@ -84,8 +86,8 @@ class WindowsTray:
         user = self.user
         menu = user.CreatePopupMenu()
         try:
-            user.AppendMenuW(menu, 0, 1, "Открыть Flint Proxy Manager")
-            user.AppendMenuW(menu, 0, 2, "Выход")
+            user.AppendMenuW(menu, 0, 1, tr("Открыть Flint Proxy Manager"))
+            user.AppendMenuW(menu, 0, 2, tr("Выход"))
             point = w.POINT()
             user.GetCursorPos(c.byref(point))
             user.SetForegroundWindow(self.hwnd)

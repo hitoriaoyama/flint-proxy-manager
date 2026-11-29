@@ -1,0 +1,1600 @@
+"""English and Simplified Chinese translations keyed by the Russian source text."""
+
+MESSAGES = {
+    "Зашифрованное локальное хранилище подписок доступно только в Windows.": (
+        "The encrypted subscription store is available only on Windows.",
+        "加密订阅存储仅在 Windows 上可用。",
+    ),
+    "Локальный файл подписок имеет неизвестный формат.": (
+        "The subscription file format is unknown.",
+        "无法识别订阅文件格式。",
+    ),
+    "Локальное хранилище подписок повреждено.": (
+        "The subscription store is damaged.",
+        "订阅存储已损坏。",
+    ),
+    "Файл сохранённого пароля имеет неизвестный формат.": (
+        "The saved password file format is unknown.",
+        "无法识别已保存的密码文件格式。",
+    ),
+    "Поле пароля пустое.": (
+        "Enter a password.",
+        "请输入密码。",
+    ),
+    "Не удалось загрузить SSH-компонент приложения: {0}": (
+        "Could not load the SSH component: {0}",
+        "无法加载 SSH 组件：{0}",
+    ),
+    "Не установлен Paramiko. Выполни: py -3 -m pip install -r requirements.txt": (
+        "Paramiko is missing. Run: py -3 -m pip install -r requirements.txt",
+        "缺少 Paramiko。请运行：py -3 -m pip install -r requirements.txt",
+    ),
+    "Роутер не принял логин или пароль.": (
+        "The router rejected the username or password.",
+        "路由器拒绝了用户名或密码。",
+    ),
+    "Не удалось прочитать SSH known_hosts: {0}": (
+        "Could not read SSH known_hosts: {0}",
+        "无法读取 SSH known_hosts：{0}",
+    ),
+    "SSH-ключ роутера изменился. Подключение остановлено; проверь ключ роутера вручную.": (
+        "The router's SSH key changed. Verify the key before connecting again.",
+        "路由器的 SSH 密钥已更改。请验证密钥后重新连接。",
+    ),
+    "Проверка SSH-ключа": (
+        "Verify SSH key",
+        "验证 SSH 密钥",
+    ),
+    "Для этого роутера ещё нет сохранённого SSH-ключа.\n\nАдрес: {0}\nАлгоритм: {1}\nSHA-256: {2}\n\nЕсли это твой Flint 2 и адрес верный, сохранить этот ключ?": (
+        "No SSH key is saved for this router.\n\nAddress: {0}\nAlgorithm: {1}\nSHA-256: {2}\n\nSave this key if this is your Flint 2 and the address is correct?",
+        "此路由器还没有保存的 SSH 密钥。\n\n地址：{0}\n算法：{1}\nSHA-256：{2}\n\n如果这是你的 Flint 2 且地址正确，是否保存此密钥？",
+    ),
+    "Подключение отменено: SSH-ключ не подтверждён.": (
+        "Connection canceled because the SSH key was not confirmed.",
+        "未确认 SSH 密钥，连接已取消。",
+    ),
+    "SSH-соединение закрыто. Подключись к роутеру заново.": (
+        "The SSH connection is closed. Reconnect to the router.",
+        "SSH 连接已关闭。请重新连接路由器。",
+    ),
+    "Роутер не ответил вовремя.": (
+        "The router did not respond in time.",
+        "路由器响应超时。",
+    ),
+    "Недопустимое имя временного файла.": (
+        "Invalid temporary file name.",
+        "临时文件名无效。",
+    ),
+    "Не удалось передать файл на роутер.": (
+        "Could not transfer the file to the router.",
+        "无法将文件传输到路由器。",
+    ),
+    "Роутер не сохранил временный файл.": (
+        "The router did not save the temporary file.",
+        "路由器未保存临时文件。",
+    ),
+    "Недопустимый путь.": (
+        "Invalid path.",
+        "路径无效。",
+    ),
+    "Не удалось прочитать {0}": (
+        "Could not read {0}",
+        "无法读取 {0}",
+    ),
+    "Не удалось прочитать каталог {0}": (
+        "Could not read directory {0}",
+        "无法读取目录 {0}",
+    ),
+    "Не удалось определить полный путь к {0}": (
+        "Could not resolve the full path to {0}",
+        "无法解析 {0} 的完整路径",
+    ),
+    "Не удалось получить сведения о файле {0}": (
+        "Could not read file information for {0}",
+        "无法读取 {0} 的文件信息",
+    ),
+    "Роутер не вернул размер и права файла.": (
+        "The router did not return the file size or permissions.",
+        "路由器未返回文件大小或权限。",
+    ),
+    "Не удалось разобрать сведения о файле от роутера.": (
+        "Could not parse the file information from the router.",
+        "无法解析路由器返回的文件信息。",
+    ),
+    "Файл слишком большой для текстового редактора ({0} байт). Лимит — {1} байт.": (
+        "The file is too large for the editor ({0} bytes). The limit is {1} bytes.",
+        "文件太大（{0} 字节），编辑器的上限为 {1} 字节。",
+    ),
+    "Файл превышает лимит текстового редактора.": (
+        "The file exceeds the editor's size limit.",
+        "文件超过编辑器的大小限制。",
+    ),
+    "Файл не является UTF-8 текстом или повреждён.": (
+        "The file is damaged or is not UTF-8 text.",
+        "文件已损坏或不是 UTF-8 文本。",
+    ),
+    "Текст превышает лимит 2 МБ.": (
+        "The text exceeds the 2 MB limit.",
+        "文本超过 2 MB 的上限。",
+    ),
+    "Укажи путь к существующему файлу.": (
+        "Enter the path to an existing file.",
+        "请输入现有文件的路径。",
+    ),
+    "Не удалось сохранить {0}": (
+        "Could not save {0}",
+        "无法保存 {0}",
+    ),
+    "Hysteria не вернула результат проверки.": (
+        "Hysteria returned no test result.",
+        "Hysteria 未返回测试结果。",
+    ),
+    "Hysteria не вернула три успешных замера: ": (
+        "Hysteria did not return three successful measurements: ",
+        "Hysteria 未返回三次成功的测量结果：",
+    ),
+    "Неизвестный тип прокси для замера.": (
+        "Unknown proxy type for latency testing.",
+        "未知的延迟测试代理类型。",
+    ),
+    "Не удалось провести замер через прокси.": (
+        "Could not measure latency through the proxy.",
+        "无法通过代理测量延迟。",
+    ),
+    "Не удалось разобрать результат замера.": (
+        "Could not parse the latency result.",
+        "无法解析延迟测量结果。",
+    ),
+    "Туннель не вернул три успешных замера.": (
+        "The tunnel did not return three successful measurements.",
+        "隧道未返回三次成功的测量结果。",
+    ),
+    "{0}-профиль": (
+        "{0} profile",
+        "{0} 配置",
+    ),
+    "В JSON не найден поддерживаемый outbound: VLESS, VMess, Trojan, Shadowsocks, SOCKS или HTTP.": (
+        "No supported outbound in the JSON: VLESS, VMess, Trojan, Shadowsocks, SOCKS, or HTTP.",
+        "JSON 中没有受支持的出站协议：VLESS、VMess、Trojan、Shadowsocks、SOCKS 或 HTTP。",
+    ),
+    "Не удалось декодировать ссылку из Base64.": (
+        "Could not decode the Base64 link.",
+        "无法解码 Base64 链接。",
+    ),
+    "Ссылка VMess содержит некорректный JSON.": (
+        "The VMess link contains invalid JSON.",
+        "VMess 链接包含无效的 JSON。",
+    ),
+    "В ссылке VMess нет адреса сервера.": (
+        "The VMess link has no server address.",
+        "VMess 链接缺少服务器地址。",
+    ),
+    "В ссылке VMess некорректный порт или alterId.": (
+        "The VMess link has an invalid port or alterId.",
+        "VMess 链接中的端口或 alterId 无效。",
+    ),
+    "В ссылке VMess отсутствует UUID или порт некорректен.": (
+        "The VMess link has no UUID or has an invalid port.",
+        "VMess 链接缺少 UUID 或端口无效。",
+    ),
+    "VMess transport security «{0}» этой версией не поддерживается.": (
+        "This version does not support VMess transport security “{0}”.",
+        "此版本不支持 VMess 传输安全类型“{0}”。",
+    ),
+    "В ссылке Trojan отсутствует сервер или порт.": (
+        "The Trojan link is missing a server or port.",
+        "Trojan 链接缺少服务器或端口。",
+    ),
+    "В ссылке Trojan отсутствует пароль.": (
+        "The Trojan link is missing a password.",
+        "Trojan 链接缺少密码。",
+    ),
+    "Shadowsocks plugin-ссылки пока не поддерживаются.": (
+        "Shadowsocks links with plugins are not supported yet.",
+        "暂不支持包含插件的 Shadowsocks 链接。",
+    ),
+    "В ссылке Shadowsocks некорректно указан сервер или порт.": (
+        "The Shadowsocks link has an invalid server or port.",
+        "Shadowsocks 链接中的服务器或端口无效。",
+    ),
+    "В ссылке Shadowsocks отсутствует метод шифрования или пароль.": (
+        "The Shadowsocks link is missing an encryption method or password.",
+        "Shadowsocks 链接缺少加密方式或密码。",
+    ),
+    "В SOCKS-ссылке некорректно указан сервер или порт.": (
+        "The SOCKS link has an invalid server or port.",
+        "SOCKS 链接中的服务器或端口无效。",
+    ),
+    "Формат ссылки не поддерживается.": (
+        "Unsupported link format.",
+        "不支持此链接格式。",
+    ),
+    "Нужна корректная ссылка vless:// с адресом и портом.": (
+        "Enter a valid vless:// link with an address and port.",
+        "请输入包含地址和端口的有效 vless:// 链接。",
+    ),
+    "В ссылке VLESS отсутствует UUID.": (
+        "The VLESS link has no UUID.",
+        "VLESS 链接缺少 UUID。",
+    ),
+    "Нужна ссылка Hysteria 2 вида hy2:// или hysteria2://.": (
+        "Enter a Hysteria 2 link starting with hy2:// or hysteria2://.",
+        "请输入以 hy2:// 或 hysteria2:// 开头的 Hysteria 2 链接。",
+    ),
+    "В ссылке Hysteria 2 некорректно указан порт.": (
+        "The Hysteria 2 link has an invalid port.",
+        "Hysteria 2 链接中的端口无效。",
+    ),
+    "Вставь ссылку/подписку Happ или Xray JSON.": (
+        "Paste a Happ link or subscription, or Xray JSON.",
+        "请粘贴 Happ 链接、订阅或 Xray JSON。",
+    ),
+    "Зашифрованную happ://crypto подписку эта версия не открывает. Скопируй из Happ отдельный профиль или обычную HTTPS-подписку.": (
+        "Encrypted happ://crypto subscriptions are unsupported. Copy an individual profile or standard HTTPS subscription from Happ.",
+        "不支持加密的 happ://crypto 订阅。请从 Happ 复制单个配置或普通 HTTPS 订阅。",
+    ),
+    "Сервер подписки вернул HTTP {0} ({1}). Это ошибка ответа провайдера; импортёр не получил данные для разбора.": (
+        "The subscription server returned HTTP {0} ({1}). The provider did not return data the app could import.",
+        "订阅服务器返回 HTTP {0}（{1}）。提供商未返回可导入的数据。",
+    ),
+    "Подписка не содержит поддерживаемых Happ-профилей или Xray JSON.": (
+        "The subscription contains no supported Happ profiles or Xray JSON.",
+        "订阅中没有受支持的 Happ 配置或 Xray JSON。",
+    ),
+    "Не распознана ссылка VLESS/VMess/Trojan/SS/SOCKS/Hysteria 2 или Xray JSON.": (
+        "Unrecognized VLESS, VMess, Trojan, SS, SOCKS, Hysteria 2 link, or Xray JSON.",
+        "无法识别 VLESS、VMess、Trojan、SS、SOCKS、Hysteria 2 链接或 Xray JSON。",
+    ),
+    "Выбери профиль Hysteria 2.": (
+        "Select a Hysteria 2 profile.",
+        "请选择 Hysteria 2 配置。",
+    ),
+    "В конфиге Hysteria на роутере не найдено поле server.": (
+        "The Hysteria config on the router has no server field.",
+        "路由器上的 Hysteria 配置缺少 server 字段。",
+    ),
+    "Не удалось преобразовать домен в IDNA.": (
+        "Could not convert the domain to IDNA.",
+        "无法将域名转换为 IDNA。",
+    ),
+    "Введи домен, например discord.com или example.org.": (
+        "Enter a domain such as discord.com or example.org.",
+        "请输入域名，例如 discord.com 或 example.org。",
+    ),
+    "Домен содержит недопустимые символы.": (
+        "The domain contains invalid characters.",
+        "域名包含无效字符。",
+    ),
+    "Добавляй доменное имя, а не IP-адрес.": (
+        "Enter a domain name instead of an IP address.",
+        "请输入域名，不要输入 IP 地址。",
+    ),
+    "Не подключено": (
+        "Disconnected",
+        "未连接",
+    ),
+    "Основной прокси: неизвестно": (
+        "Main proxy: unknown",
+        "主代理：未知",
+    ),
+    "Подписок пока нет": (
+        "No subscriptions yet",
+        "尚无订阅",
+    ),
+    "Подключись к роутеру, чтобы начать сбор статистики": (
+        "Connect to the router to view statistics",
+        "连接路由器以查看统计信息",
+    ),
+    "Статус прокси неизвестен": (
+        "Proxy status unknown",
+        "代理状态未知",
+    ),
+    "Не удалось открыть зашифрованные подписки: {0}": (
+        "Could not open encrypted subscriptions: {0}",
+        "无法打开加密订阅：{0}",
+    ),
+    "Не удалось открыть сохранённый пароль: {0}": (
+        "Could not open the saved password: {0}",
+        "无法打开已保存的密码：{0}",
+    ),
+    "Значок в области уведомлений недоступен: {0}": (
+        "The notification area icon is unavailable: {0}",
+        "通知区域图标不可用：{0}",
+    ),
+    "Подключение к Flint 2": (
+        "Connect to Flint 2",
+        "连接 Flint 2",
+    ),
+    "Адрес": (
+        "Address",
+        "地址",
+    ),
+    "Пользователь": (
+        "Username",
+        "用户名",
+    ),
+    "Пароль": (
+        "Password",
+        "密码",
+    ),
+    "Подключить": (
+        "Connect",
+        "连接",
+    ),
+    "Настройка маршрутизации": (
+        "Routing Setup",
+        "路由设置",
+    ),
+    "Запомнить пароль": (
+        "Remember password",
+        "记住密码",
+    ),
+    "Резервные копии…": (
+        "Backups…",
+        "备份…",
+    ),
+    "Серверы": (
+        "Servers",
+        "服务器",
+    ),
+    "Вставь ссылку/подписку Happ (VLESS, VMess, Trojan, Shadowsocks, SOCKS, Hysteria 2) или Xray JSON:": (
+        "Paste a Happ link or subscription (VLESS, VMess, Trojan, Shadowsocks, SOCKS, Hysteria 2), or Xray JSON:",
+        "粘贴 Happ 链接或订阅（VLESS、VMess、Trojan、Shadowsocks、SOCKS、Hysteria 2）或 Xray JSON：",
+    ),
+    "Загрузить профили / подписку": (
+        "Import profiles / subscription",
+        "导入配置或订阅",
+    ),
+    "Проверить задержку и выбрать лучший": (
+        "Test and pick fastest",
+        "测试并选择最快服务器",
+    ),
+    "Профиль:": (
+        "Profile:",
+        "配置：",
+    ),
+    "Пинг ещё не измерялся": (
+        "Latency not measured yet",
+        "尚未测量延迟",
+    ),
+    "Куда применить выбранный профиль": (
+        "Apply the selected profile",
+        "应用选中的配置",
+    ),
+    "Только Discord Voice": (
+        "Discord Voice only",
+        "仅 Discord 语音",
+    ),
+    "Применить выбранный профиль": (
+        "Apply selected profile",
+        "应用选中的配置",
+    ),
+    "Включить текущую Hysteria": (
+        "Switch to current Hysteria",
+        "切换到当前 Hysteria",
+    ),
+    "Импортируй поддерживаемый Happ-профиль, Xray JSON или выбери сервер из подписок. Кнопка Discord Voice принимает только VLESS; остальные профили можно применить как основной прокси.": (
+        "Import a supported Happ profile or Xray JSON, or select a server from subscriptions. Discord Voice requires VLESS. Other profiles can be used as the main proxy.",
+        "导入受支持的 Happ 配置或 Xray JSON，或从订阅中选择服务器。Discord 语音需要 VLESS，其他配置可用作主代理。",
+    ),
+    "Автовыбор": (
+        "Auto Select",
+        "自动选择",
+    ),
+    "Интервал после окончания замера, минут": (
+        "Minutes between latency checks",
+        "延迟检测间隔（分钟）",
+    ),
+    "Запустить автовыбор": (
+        "Start auto select",
+        "开始自动选择",
+    ),
+    "Серверы берутся из всех сохранённых подписок.": (
+        "Servers come from all saved subscriptions.",
+        "服务器来自所有已保存的订阅。",
+    ),
+    "Свернуть в фон": (
+        "Minimize to tray",
+        "最小化到托盘",
+    ),
+    "Постоянный сервер для приложений": (
+        "Pinned server for apps",
+        "应用专用固定服务器",
+    ),
+    "Закрепить выбранный во вкладке «Серверы»": (
+        "Pin selected server from Servers",
+        "固定“服务器”标签页中选中的服务器",
+    ),
+    "Для приложений с поддержкой SOCKS5.": (
+        "For apps that support SOCKS5.",
+        "适用于支持 SOCKS5 的应用。",
+    ),
+    "Открыть Chrome или Edge через постоянный сервер": (
+        "Open Chrome or Edge via pinned server",
+        "通过固定服务器打开 Chrome 或 Edge",
+    ),
+    "Отключить постоянный сервер": (
+        "Disconnect pinned server",
+        "断开固定服务器",
+    ),
+    "Сайты": (
+        "Domains",
+        "域名",
+    ),
+    "Домены из этого списка идут через текущий основной прокси (ai_proxy). Можно вставить домен или полный URL. Поддомены googlevideo.com автоматически объединяются в googlevideo.com для YouTube-видео.": (
+        "Domains in this list go through the main proxy (ai_proxy). Paste a domain or full URL. Subdomains of googlevideo.com are grouped under googlevideo.com for YouTube video.",
+        "此列表中的域名通过主代理（ai_proxy）访问。可粘贴域名或完整 URL。YouTube 视频的 googlevideo.com 子域名会合并到 googlevideo.com。",
+    ),
+    "Вставить из буфера": (
+        "Paste from clipboard",
+        "从剪贴板粘贴",
+    ),
+    "Добавить": (
+        "Add",
+        "添加",
+    ),
+    "Удалить выбранные": (
+        "Remove selected",
+        "删除选中项",
+    ),
+    "Добавить домены YouTube": (
+        "Add YouTube domains",
+        "添加 YouTube 域名",
+    ),
+    "Проверить видеосервер": (
+        "Check video host",
+        "检测视频服务器",
+    ),
+    "Применить список к роутеру": (
+        "Apply list to router",
+        "将列表应用到路由器",
+    ),
+    "После добавления устройства должны использовать Flint 2 как DNS; иногда нужно переподключить сайт, чтобы он запросил DNS заново.": (
+        "Devices must use Flint 2 for DNS. Reconnect to a site if the device needs to look it up again.",
+        "设备必须使用 Flint 2 作为 DNS。如果设备需要重新解析域名，请重新连接该网站。",
+    ),
+    "Статистика": (
+        "Statistics",
+        "统计",
+    ),
+    "Прокси на роутере": (
+        "Router proxy",
+        "路由器代理",
+    ),
+    "Проверить статус": (
+        "Check status",
+        "检查状态",
+    ),
+    "Перезапустить активный прокси": (
+        "Restart active proxy",
+        "重启当前代理",
+    ),
+    "Обновить сейчас": (
+        "Refresh now",
+        "立即刷新",
+    ),
+    "Обновлять автоматически каждые 5 секунд": (
+        "Refresh every 5 seconds",
+        "每 5 秒自动刷新",
+    ),
+    "Память": (
+        "Memory",
+        "内存",
+    ),
+    "Средняя нагрузка (1 / 5 / 15 мин)": (
+        "Load averages (1 / 5 / 15 min)",
+        "平均负载（1 / 5 / 15 分钟）",
+    ),
+    "Время работы": (
+        "Uptime",
+        "运行时间",
+    ),
+    "Хранилище /overlay": (
+        "/overlay storage",
+        "/overlay 存储",
+    ),
+    "Скорость интерфейсов": (
+        "Interface throughput",
+        "接口速率",
+    ),
+    "Интерфейс": (
+        "Interface",
+        "接口",
+    ),
+    "Получение": (
+        "Receive",
+        "接收",
+    ),
+    "Передача": (
+        "Transmit",
+        "发送",
+    ),
+    "Скорость рассчитывается по счётчикам интерфейсов; WAN определяется по маршруту до интернета, LAN — br-lan.": (
+        "Rates use interface counters. WAN follows the Internet route and LAN uses br-lan.",
+        "速率根据接口计数器计算。WAN 由互联网路由确定，LAN 使用 br-lan。",
+    ),
+    "Подписки": (
+        "Subscriptions",
+        "订阅",
+    ),
+    "Добавляй ссылки подписок Happ или других провайдеров. Список и кэш серверов хранятся локально в зашифрованном виде.": (
+        "Add subscription URLs from Happ or other providers. The list and cached servers are encrypted on this PC.",
+        "可添加 Happ 或其他提供商的订阅链接。订阅列表和服务器缓存加密存储在本机。",
+    ),
+    "Название": (
+        "Name",
+        "名称",
+    ),
+    "URL подписки": (
+        "Subscription URL",
+        "订阅 URL",
+    ),
+    "Обновить выбранные": (
+        "Update selected",
+        "更新选中项",
+    ),
+    "Обновить все": (
+        "Update all",
+        "全部更新",
+    ),
+    "Показать серверы выбранных": (
+        "Show selected servers",
+        "显示所选订阅的服务器",
+    ),
+    "Удалить": (
+        "Remove",
+        "删除",
+    ),
+    "Консоль": (
+        "Console",
+        "控制台",
+    ),
+    "Команды выполняются на роутере от имени подключённого пользователя SSH. Каждая команда запускается отдельно; интерактивные программы вроде vi не поддерживаются.": (
+        "Commands run on the router as the connected SSH user. Each command runs separately. Interactive programs such as vi are unsupported.",
+        "命令以当前 SSH 用户身份在路由器上运行。每条命令单独执行，不支持 vi 等交互式程序。",
+    ),
+    "Выполнить": (
+        "Run",
+        "运行",
+    ),
+    "Файлы роутера": (
+        "Router Files",
+        "路由器文件",
+    ),
+    "Просмотр каталогов и редактирование UTF-8 текстовых файлов. Для сохранения нужны права SSH-пользователя.": (
+        "Browse folders and edit UTF-8 text files. Saving requires write access for the SSH user.",
+        "浏览目录并编辑 UTF-8 文本文件。保存需要 SSH 用户拥有写入权限。",
+    ),
+    "← Назад": (
+        "← Back",
+        "← 返回",
+    ),
+    "Вперёд →": (
+        "Forward →",
+        "前进 →",
+    ),
+    "Открыть каталог": (
+        "Open folder",
+        "打开目录",
+    ),
+    "Вверх": (
+        "Up",
+        "上一级",
+    ),
+    "Обновить": (
+        "Refresh",
+        "刷新",
+    ),
+    "Имя": (
+        "Name",
+        "名称",
+    ),
+    "Тип": (
+        "Type",
+        "类型",
+    ),
+    "Размер": (
+        "Size",
+        "大小",
+    ),
+    "Текстовый редактор": (
+        "Text editor",
+        "文本编辑器",
+    ),
+    "Дважды щёлкни по текстовому файлу, чтобы открыть его": (
+        "Double-click a text file to open it",
+        "双击打开文本文件",
+    ),
+    "Сохранить файл": (
+        "Save file",
+        "保存文件",
+    ),
+    "Результат": (
+        "Log",
+        "日志",
+    ),
+    "Сначала подключись к Flint 2.": (
+        "Connect to Flint 2 first.",
+        "请先连接 Flint 2。",
+    ),
+    "Ошибка: {0}\n": (
+        "Error: {0}\n",
+        "错误：{0}\n",
+    ),
+    "[код завершения: {0}]\n": (
+        "[exit code: {0}]\n",
+        "[退出状态：{0}]\n",
+    ),
+    "Загружаю {0}…": (
+        "Loading {0}…",
+        "正在加载 {0}…",
+    ),
+    "Не удалось открыть каталог: {0}": (
+        "Could not open the folder: {0}",
+        "无法打开目录：{0}",
+    ),
+    "Папка": (
+        "Folder",
+        "目录",
+    ),
+    "Файл": (
+        "File",
+        "文件",
+    ),
+    "Ссылка": (
+        "Link",
+        "链接",
+    ),
+    "  {0} байт": (
+        "  {0} bytes",
+        "  {0} 字节",
+    ),
+    "{0} — объектов: {1}": (
+        "{0} — {1} items",
+        "{0} — {1} 项",
+    ),
+    "Открывать можно только обычные файлы и каталоги.": (
+        "Only regular files and folders can be opened.",
+        "只能打开普通文件和目录。",
+    ),
+    "Открываю {0}…": (
+        "Opening {0}…",
+        "正在打开 {0}…",
+    ),
+    "Не удалось открыть файл: {0}": (
+        "Could not open file: {0}",
+        "无法打开文件：{0}",
+    ),
+    "Открыт: {0}  {1}": (
+        "Open: {0}  {1}",
+        "已打开：{0}  {1}",
+    ),
+    "Сначала открой текстовый файл из списка.": (
+        "Open a text file from the list first.",
+        "请先从列表中打开文本文件。",
+    ),
+    "Сохраняю {0}…": (
+        "Saving {0}…",
+        "正在保存 {0}…",
+    ),
+    "Сохранено: {0}": (
+        "Saved: {0}",
+        "已保存：{0}",
+    ),
+    "Не удалось сохранить: {0}": (
+        "Could not save: {0}",
+        "无法保存：{0}",
+    ),
+    "Проверяю процессы и порты…": (
+        "Checking processes and ports…",
+        "正在检查进程和端口…",
+    ),
+    "Не удалось определить состояние сервисов.": (
+        "Could not determine service status.",
+        "无法确定服务状态。",
+    ),
+    "Основной: {0} ({1}); Xray: {2}; Hysteria: {3}; redsocks: {4}; Discord: {5}; zapret: {6}": (
+        "Main: {0} ({1}); Xray: {2}; Hysteria: {3}; redsocks: {4}; Discord: {5}; zapret: {6}",
+        "主代理：{0}（{1}）；Xray：{2}；Hysteria：{3}；redsocks：{4}；Discord：{5}；zapret：{6}",
+    ),
+    "работает": (
+        "running",
+        "运行中",
+    ),
+    "не отвечает на порту": (
+        "port not responding",
+        "端口无响应",
+    ),
+    "Ошибка проверки: {0}": (
+        "Status check failed: {0}",
+        "状态检查失败：{0}",
+    ),
+    "Статус недоступен": (
+        "Status unavailable",
+        "状态不可用",
+    ),
+    "Неизвестный активный прокси-движок: {0}": (
+        "Unknown active proxy engine: {0}",
+        "未知的当前代理引擎：{0}",
+    ),
+    "пусто": (
+        "empty",
+        "空",
+    ),
+    "Не удалось подготовить перезапуск: {0}": (
+        "Could not prepare restart: {0}",
+        "无法准备重启：{0}",
+    ),
+    "Перезапускаю {0}…": (
+        "Restarting {0}…",
+        "正在重启 {0}…",
+    ),
+    "Не удалось перезапустить {0}.": (
+        "Could not restart {0}.",
+        "无法重启 {0}。",
+    ),
+    "Перезапуск {0} не удался: {1}": (
+        "Restart failed for {0}: {1}",
+        "{0} 重启失败：{1}",
+    ),
+    "{0} перезапущен. Проверяю состояние…": (
+        "{0} restarted. Checking status…",
+        "{0} 已重启，正在检查状态…",
+    ),
+    "Останови автовыбор и дождись завершения текущей команды.": (
+        "Stop auto select and let the current command finish.",
+        "请停止自动选择并等待当前命令执行完毕。",
+    ),
+    "Резервные копии": (
+        "Backups",
+        "备份",
+    ),
+    "Резервные копии Flint 2": (
+        "Flint 2 backups",
+        "Flint 2 备份",
+    ),
+    "Сохраняются настройки роутера и файлы маршрутизации. Перед экспериментом отдельно скачай образ текущей прошивки. Для восстановления нужны тот же роутер, та же версия прошивки и эта учётная запись Windows на этом ПК.": (
+        "Backups include router settings and routing files. Download the current firmware image separately before experimenting. Restoring requires the same router, firmware version, PC, and Windows account.",
+        "备份包含路由器设置和路由文件。更换固件前请另行下载当前固件镜像。恢复需要同一台路由器、相同固件版本、同一台电脑和 Windows 帐户。",
+    ),
+    "Резервная копия Flint 2": (
+        "Flint 2 backup",
+        "Flint 2 备份文件",
+    ),
+    "Восстановить копию?": (
+        "Restore backup?",
+        "要恢复备份吗？",
+    ),
+    "{0}\n\nТекущие настройки сети, Wi-Fi, пароли и файлы прокси будут заменены. Продолжить?": (
+        "{0}\n\nThis will replace the current network and Wi-Fi settings, passwords, and proxy files. Continue?",
+        "{0}\n\n当前的网络设置、Wi-Fi 设置、密码和代理文件将被替换。是否继续？",
+    ),
+    "Восстанавливаю файлы…": (
+        "Restoring files…",
+        "正在恢复文件…",
+    ),
+    "Сохраняю резервную копию на ПК…": (
+        "Saving backup to PC…",
+        "正在将备份保存到电脑…",
+    ),
+    "… Полный список в журнале.": (
+        "… See the log for the full list.",
+        "… 完整列表请查看日志。",
+    ),
+    "Не удалось завершить операцию: ": (
+        "Could not complete the operation: ",
+        "操作未完成：",
+    ),
+    "Сохранить на ПК…": (
+        "Save to PC…",
+        "保存到电脑…",
+    ),
+    "Восстановить из файла…": (
+        "Restore from file…",
+        "从文件恢复…",
+    ),
+    "Сначала останови автовыбор или дождись окончания замера.": (
+        "Stop auto select or wait for the measurement to finish.",
+        "请停止自动选择或等待延迟测量完成。",
+    ),
+    "Маршрутизация Flint 2": (
+        "Flint 2 routing",
+        "Flint 2 路由",
+    ),
+    "Восстановить маршрутизацию?": (
+        "Restore routing?",
+        "要恢复路由吗？",
+    ),
+    "Установить недостающие компоненты из комплекта этого ПК и перезапустить службы DNS и прокси?": (
+        "Install missing components from the kit on this PC and restart the DNS and proxy services?",
+        "要从本机恢复包安装缺少的组件并重启 DNS 和代理服务吗？",
+    ),
+    "Идёт проверка…": (
+        "Checking…",
+        "正在检查…",
+    ),
+    "Идёт операция. Дождись завершения…": (
+        "Working. Wait for the operation to finish…",
+        "正在处理，请等待操作完成…",
+    ),
+    "Требуется настроить: ": (
+        "Setup required: ",
+        "需要配置：",
+    ),
+    "Проверить": (
+        "Check",
+        "检查",
+    ),
+    "Сохранить комплект на ПК": (
+        "Save recovery kit to PC",
+        "将恢复包保存到电脑",
+    ),
+    "Установить недостающее": (
+        "Install missing components",
+        "安装缺少的组件",
+    ),
+    "Основной прокси: {0}": (
+        "Main proxy: {0}",
+        "主代理：{0}",
+    ),
+    "Идёт замер": (
+        "Latency test running",
+        "正在测试延迟",
+    ),
+    "Дождись завершения проверки серверов, затем переподключайся.": (
+        "Wait for the server check to finish before reconnecting.",
+        "请等待服务器检测完成后重新连接。",
+    ),
+    "Подключаюсь…": (
+        "Connecting…",
+        "正在连接…",
+    ),
+    "Пароль сохранён в зашифрованном хранилище Windows.": (
+        "Password saved in encrypted Windows storage.",
+        "密码已保存到 Windows 加密存储。",
+    ),
+    "Не удалось сохранить пароль: {0}": (
+        "Could not save the password: {0}",
+        "无法保存密码：{0}",
+    ),
+    "Пароль не сохранён": (
+        "Password not saved",
+        "密码未保存",
+    ),
+    "Подключение работает, но сохранить пароль не удалось:\n{0}": (
+        "The connection is working, but the password could not be saved:\n{0}",
+        "连接成功，但无法保存密码：\n{0}",
+    ),
+    "не определён": (
+        "undetermined",
+        "未确定",
+    ),
+    "Подключено к {0}": (
+        "Connected to {0}",
+        "已连接到 {0}",
+    ),
+    "Подключение установлено; домены загружены с роутера.": (
+        "Connected. Domains loaded from the router.",
+        "连接成功。已从路由器加载域名。",
+    ),
+    "SSH подключён. Открой «Настройка маршрутизации» для установки компонентов.": (
+        "SSH connected. Open Routing Setup to install components.",
+        "SSH 已连接。打开“路由设置”以安装组件。",
+    ),
+    "Ошибка подключения": (
+        "Connection error",
+        "连接错误",
+    ),
+    "Введи пароль": (
+        "Enter password",
+        "输入密码",
+    ),
+    "Пароль сохранится после успешного подключения к роутеру.": (
+        "The password will be saved after a successful connection.",
+        "连接成功后将保存密码。",
+    ),
+    "Пароль будет сохранён после успешного подключения": (
+        "The password will be saved after a successful connection.",
+        "连接成功后将保存密码。",
+    ),
+    "Сохранённый пароль удалён.": (
+        "Saved password removed.",
+        "已删除保存的密码。",
+    ),
+    "Не удалось удалить сохранённый пароль: {0}": (
+        "Could not remove the saved password: {0}",
+        "无法删除保存的密码：{0}",
+    ),
+    "Не удалось удалить пароль": (
+        "Could not remove password",
+        "无法删除密码",
+    ),
+    "Считываю метрики…": (
+        "Reading metrics…",
+        "正在读取统计数据…",
+    ),
+    "Роутер не вернул статистику.": (
+        "The router returned no statistics.",
+        "路由器未返回统计数据。",
+    ),
+    "Б": (
+        "B",
+        "B",
+    ),
+    "КиБ": (
+        "KiB",
+        "KiB",
+    ),
+    "МиБ": (
+        "MiB",
+        "MiB",
+    ),
+    "ГиБ": (
+        "GiB",
+        "GiB",
+    ),
+    "ТиБ": (
+        "TiB",
+        "TiB",
+    ),
+    "{0} ТиБ": (
+        "{0} TiB",
+        "{0} TiB",
+    ),
+    "Ошибка чтения: {0}": (
+        "Read error: {0}",
+        "读取错误：{0}",
+    ),
+    "— (ожидаю следующий замер)": (
+        "— (waiting for the next sample)",
+        "—（等待下一次采样）",
+    ),
+    "{0} / {1} ({2}%); свободно {3}": (
+        "{0} / {1} ({2}%); {3} free",
+        "{0} / {1}（{2}%）；剩余 {3}",
+    ),
+    "{0} д {1} ч {2} мин": (
+        "{0} d {1} h {2} min",
+        "{0} 天 {1} 小时 {2} 分钟",
+    ),
+    "{0} ч {1} мин": (
+        "{0} h {1} min",
+        "{0} 小时 {1} 分钟",
+    ),
+    "занято {0} / {1} ({2}); свободно {3}": (
+        "{0} / {1} used ({2}); {3} free",
+        "已用 {0} / {1}（{2}）；剩余 {3}",
+    ),
+    "{0} Мбит/с": (
+        "{0} Mbps",
+        "{0} Mbps",
+    ),
+    "Последнее обновление: {0}; частота: 5 с": (
+        "Last updated: {0} (every 5 seconds)",
+        "最近更新：{0}（每 5 秒）",
+    ),
+    "Дождись завершения проверки серверов перед загрузкой другой подписки.": (
+        "Wait for the server check to finish before loading another subscription.",
+        "请等待服务器检测完成后再加载其他订阅。",
+    ),
+    "Загружено профилей: {0}": (
+        "Profiles loaded: {0}",
+        "已加载 {0} 个配置",
+    ),
+    "Профиль не загружен": (
+        "Profile not loaded",
+        "配置未加载",
+    ),
+    "ещё не обновлялась": (
+        "never updated",
+        "尚未更新",
+    ),
+    " · ошибка обновления": (
+        " · update failed",
+        " · 更新失败",
+    ),
+    "{0} · {1} серверов · {2}{3}": (
+        "{0} · {1} servers · {2}{3}",
+        "{0} · {1} 台服务器 · {2}{3}",
+    ),
+    "Сохранено подписок: {0}": (
+        "Subscriptions saved: {0}",
+        "已保存 {0} 个订阅",
+    ),
+    "Хранилище недоступно": (
+        "Storage unavailable",
+        "存储不可用",
+    ),
+    "Не удалось открыть прежние подписки. Чтобы случайно не затереть их, сначала восстанови или удали файл хранилища вручную.": (
+        "Could not open existing subscriptions. Restore or delete the storage file manually before adding new ones to avoid overwriting it.",
+        "无法打开现有订阅。为避免覆盖，请先手动恢复或删除存储文件。",
+    ),
+    "Идёт обновление": (
+        "Update in progress",
+        "正在更新",
+    ),
+    "Подожди, пока завершится текущее обновление подписок.": (
+        "Wait for the current subscription update to finish.",
+        "请等待当前订阅更新完成。",
+    ),
+    "Проверь ссылку": (
+        "Check the link",
+        "检查链接",
+    ),
+    "Вставь полную ссылку подписки, начинающуюся с https:// или http://.": (
+        "Paste the full subscription URL starting with https:// or http://.",
+        "请粘贴以 https:// 或 http:// 开头的完整订阅 URL。",
+    ),
+    "Слишком длинная ссылка": (
+        "URL too long",
+        "链接过长",
+    ),
+    "Ссылка подписки превышает 4096 символов.": (
+        "The subscription URL exceeds 4,096 characters.",
+        "订阅链接超过 4096 个字符。",
+    ),
+    "Уже добавлена": (
+        "Already added",
+        "已添加",
+    ),
+    "Такая ссылка уже есть в списке. Выбери её и нажми «Обновить выбранные».": (
+        "This URL is already in the list. Select it and click Update selected.",
+        "此链接已在列表中。选中它，然后点击“更新选中项”。",
+    ),
+    "Не удалось сохранить": (
+        "Could not save",
+        "无法保存",
+    ),
+    "Выбери подписку": (
+        "Select a subscription",
+        "选择订阅",
+    ),
+    "Отметь одну или несколько подписок в списке.": (
+        "Select one or more subscriptions from the list.",
+        "请从列表中选择一个或多个订阅。",
+    ),
+    "Нет подписок": (
+        "No subscriptions",
+        "没有订阅",
+    ),
+    "Сначала добавь ссылку подписки.": (
+        "Add a subscription URL first.",
+        "请先添加订阅链接。",
+    ),
+    "Обновляю {0} подписок…": (
+        "Updating {0} subscriptions…",
+        "正在更新 {0} 个订阅…",
+    ),
+    "Обновляю {0}/{1}: {2}…": (
+        "Updating {0}/{1}: {2}…",
+        "正在更新 {0}/{1}：{2}…",
+    ),
+    "[адрес подписки]": (
+        "[subscription URL]",
+        "[订阅 URL]",
+    ),
+    "Не удалось сохранить обновлённый кэш подписок: {0}": (
+        "Could not save the updated subscription cache: {0}",
+        "无法保存更新后的订阅缓存：{0}",
+    ),
+    "Кэш сохранён локально.": (
+        "Cache saved locally.",
+        "缓存已保存到本机。",
+    ),
+    "Кэш не удалось сохранить на диск.": (
+        "Could not write the cache to disk.",
+        "无法将缓存写入磁盘。",
+    ),
+    "Обновлено: {0}; ошибок: {1}. {2}": (
+        "Updated: {0}; failed: {1}. {2}",
+        "成功：{0}；失败：{1}。{2}",
+    ),
+    "Обновление подписок завершено: успешно {0}, с ошибкой {1}.": (
+        "Subscription update complete: {0} succeeded, {1} failed.",
+        "订阅更新完成：成功 {0} 个，失败 {1} 个。",
+    ),
+    "Выбери подписки": (
+        "Select subscriptions",
+        "选择订阅",
+    ),
+    "Отметь одну или несколько подписок, чтобы показать их серверы.": (
+        "Select one or more subscriptions to show their servers.",
+        "请选择一个或多个订阅以显示服务器。",
+    ),
+    "В выбранных подписках нет кэшированных серверов. Обнови их.": (
+        "There are no cached servers for the selected subscriptions. Update them first.",
+        "所选订阅没有缓存的服务器。请先更新订阅。",
+    ),
+    "Профили загружены из локального кэша подписок": (
+        "Profiles loaded from the local subscription cache",
+        "已从本地订阅缓存加载配置",
+    ),
+    "Показано серверов из подписок: {0}": (
+        "Showing {0} subscription servers",
+        "正在显示 {0} 台订阅服务器",
+    ),
+    "Дождись завершения обновления перед удалением подписки.": (
+        "Wait for the update to finish before removing subscriptions.",
+        "请等待更新完成后删除订阅。",
+    ),
+    "Отметь подписки, которые нужно удалить.": (
+        "Select the subscriptions to remove.",
+        "请选择要删除的订阅。",
+    ),
+    "Удалено подписок: {0}": (
+        "Subscriptions removed: {0}",
+        "已删除 {0} 个订阅",
+    ),
+    " — {0} мс туннель": (
+        " — {0} ms through tunnel",
+        " — 隧道延迟 {0} 毫秒",
+    ),
+    "Останавливаю после текущей операции…": (
+        "Stopping after the current operation…",
+        "当前操作结束后停止…",
+    ),
+    "Интервал должен быть от 1 до 1440 минут.": (
+        "The interval must be between 1 and 1,440 minutes.",
+        "间隔必须为 1 到 1440 分钟。",
+    ),
+    "Дождись окончания ручного замера.": (
+        "Wait for the manual check to finish.",
+        "请等待手动检测完成。",
+    ),
+    "Сначала обнови хотя бы одну подписку.": (
+        "Update at least one subscription first.",
+        "请先更新至少一个订阅。",
+    ),
+    "Остановить автовыбор": (
+        "Stop auto select",
+        "停止自动选择",
+    ),
+    "Замер {0}/{1}": (
+        "Measurement {0}/{1}",
+        "正在测量 {0}/{1}",
+    ),
+    "Нет доступных серверов.": (
+        "No reachable servers.",
+        "没有可用的服务器。",
+    ),
+    "{0} — {1} мс.": (
+        "{0} — {1} ms.",
+        "{0} — {1} 毫秒。",
+    ),
+    "{0} Следующий замер через {1} мин.": (
+        "{0} Next check in {1} min.",
+        "{0} 将在 {1} 分钟后再次检测。",
+    ),
+    "Автовыбор остановлен: {0}": (
+        "Auto select stopped: {0}",
+        "自动选择已停止：{0}",
+    ),
+    "Автовыбор остановлен.": (
+        "Auto select stopped.",
+        "自动选择已停止。",
+    ),
+    "Сначала отключи прежний постоянный сервер.": (
+        "Disconnect the current pinned server first.",
+        "请先断开当前固定服务器。",
+    ),
+    "{0} · SOCKS5 для выбранных приложений: 127.0.0.1:19882": (
+        "{0} · SOCKS5 for selected apps: 127.0.0.1:19882",
+        "{0} · 所选应用的 SOCKS5：127.0.0.1:19882",
+    ),
+    "Постоянный сервер": (
+        "Pinned server",
+        "固定服务器",
+    ),
+    "Постоянный сервер отключён.": (
+        "Pinned server disconnected.",
+        "固定服务器已断开。",
+    ),
+    "Сначала закрепи сервер.": (
+        "Pin a server first.",
+        "请先固定一台服务器。",
+    ),
+    "Выбери chrome.exe или msedge.exe": (
+        "Select chrome.exe or msedge.exe",
+        "选择 chrome.exe 或 msedge.exe",
+    ),
+    "Браузер": (
+        "Browser",
+        "浏览器",
+    ),
+    "Выбор браузера": (
+        "Select browser",
+        "选择浏览器",
+    ),
+    "Этот запуск поддерживает Chrome и Edge.": (
+        "This launcher supports Chrome and Edge.",
+        "此功能支持 Chrome 和 Edge。",
+    ),
+    "Запуск браузера": (
+        "Launch browser",
+        "启动浏览器",
+    ),
+    "Нет серверов": (
+        "No servers",
+        "没有服务器",
+    ),
+    "Сначала загрузи профили или подписку.": (
+        "Import profiles or a subscription first.",
+        "请先导入配置或订阅。",
+    ),
+    "Нужен роутер": (
+        "Router connection required",
+        "需要连接路由器",
+    ),
+    "Проверяю {0} серверов через Flint 2 до 1.1.1.1…": (
+        "Checking {0} servers through Flint 2 against 1.1.1.1…",
+        "正在通过 Flint 2 使用 1.1.1.1 检测 {0} 台服务器…",
+    ),
+    "Проверяю {0}/{1}: {2}…": (
+        "Checking {0}/{1}: {2}…",
+        "正在检测 {0}/{1}：{2}…",
+    ),
+    "Лучший доступный: {0} — {1} мс через туннель. Он выбран.": (
+        "Selected the fastest reachable server: {0} ({1} ms through the tunnel).",
+        "已选择最快的可用服务器：{0}（隧道延迟 {1} 毫秒）。",
+    ),
+    "Задержка: {0} ответили, {1} недоступны. Выбран профиль с минимальной задержкой туннеля.": (
+        "Latency check: {0} responded, {1} unreachable. Selected the profile with the lowest tunnel latency.",
+        "延迟检测：{0} 台已响应，{1} 台不可用。已选择隧道延迟最低的配置。",
+    ),
+    "Задержка измерена для {0} серверов; выбран минимум: {1} ({2} мс через туннель).": (
+        "Measured {0} servers. Selected {1} ({2} ms through the tunnel).",
+        "已检测 {0} 台服务器，选中 {1}（隧道延迟 {2} 毫秒）。",
+    ),
+    "Нет доступных серверов — проверь интернет или параметры профилей.": (
+        "No reachable servers. Check your Internet connection or profile settings.",
+        "没有可用的服务器。请检查互联网连接或配置设置。",
+    ),
+    "ошибка без подробностей": (
+        "error without details",
+        "无详细信息的错误",
+    ),
+    "Проверка задержки не прошла ни для одного профиля. Причины: ": (
+        "Latency checks failed for all profiles. Reasons: ",
+        "所有配置的延迟检测均失败。原因：",
+    ),
+    "Замер не удался. Подробная причина записана внизу окна.": (
+        "Latency test failed. See the log at the bottom of the window.",
+        "延迟检测失败。请查看窗口底部的日志。",
+    ),
+    "Сначала загрузи профиль и выбери сервер.": (
+        "Load a profile and select a server first.",
+        "请先加载配置并选择服务器。",
+    ),
+    "Для отдельного Discord Voice сейчас можно выбрать только VLESS.": (
+        "Discord Voice requires a VLESS profile.",
+        "Discord 语音需要 VLESS 配置。",
+    ),
+    "Роутер не применил профиль Discord.": (
+        "The router did not apply the Discord profile.",
+        "路由器未应用 Discord 配置。",
+    ),
+    "Discord Voice обновлён: {0}": (
+        "Discord Voice updated: {0}",
+        "Discord 语音已更新：{0}",
+    ),
+    "Готово": (
+        "Done",
+        "完成",
+    ),
+    "Профиль Discord Voice применён. Остальной трафик не затронут.": (
+        "Discord Voice profile applied. Other traffic is unaffected.",
+        "已应用 Discord 语音配置。其他流量不受影响。",
+    ),
+    "Не удалось применить профиль": (
+        "Could not apply the profile",
+        "无法应用配置",
+    ),
+    "Сначала останови автовыбор.": (
+        "Stop auto select first.",
+        "请先停止自动选择。",
+    ),
+    "Основной прокси: ": (
+        "Main proxy: ",
+        "主代理：",
+    ),
+    "Основной прокси переключён на {0}: {1}": (
+        "Main proxy switched to {0}: {1}",
+        "主代理已切换到 {0}：{1}",
+    ),
+    "Основной прокси переведён на профиль {0}.": (
+        "The main proxy now uses profile {0}.",
+        "主代理现在使用配置 {0}。",
+    ),
+    "Роутер не переключил основной прокси на Xray.": (
+        "The router did not switch the main proxy to Xray.",
+        "路由器未将主代理切换到 Xray。",
+    ),
+    "Hysteria не запустилась; прежняя конфигурация восстановлена.": (
+        "Hysteria failed to start. The previous configuration was restored.",
+        "Hysteria 启动失败。已恢复之前的配置。",
+    ),
+    "Не удалось вернуть Hysteria.": (
+        "Could not switch back to Hysteria.",
+        "无法切回 Hysteria。",
+    ),
+    "Основной прокси: hysteria": (
+        "Main proxy: hysteria",
+        "主代理：hysteria",
+    ),
+    "Основной прокси возвращён на Hysteria.": (
+        "The main proxy switched back to Hysteria.",
+        "主代理已切回 Hysteria。",
+    ),
+    "Ошибка": (
+        "Error",
+        "错误",
+    ),
+    "В буфере обмена нет текста.": (
+        "There is no text on the clipboard.",
+        "剪贴板中没有文本。",
+    ),
+    "Введи или вставь домен.": (
+        "Enter or paste a domain.",
+        "请输入或粘贴域名。",
+    ),
+    "Проверь «{0}». {1}": (
+        "Check “{0}”. {1}",
+        "请检查“{0}”。{1}",
+    ),
+    "Добавлено доменов: {0}.": (
+        "Domains added: {0}.",
+        "已添加 {0} 个域名。",
+    ),
+    "Домен {0} уже добавлен.": (
+        "Domain {0} is already in the list.",
+        "域名 {0} 已在列表中。",
+    ),
+    "Уже добавлены: ": (
+        "Already added: ",
+        "已添加：",
+    ),
+    "Проверка видеосервера": (
+        "Video host check",
+        "视频服务器检测",
+    ),
+    "Вставь имя видеосервера YouTube, ссылку или строку ошибки из Chrome:": (
+        "Paste a YouTube video hostname, URL, or Chrome error line:",
+        "粘贴 YouTube 视频服务器的主机名、URL 或 Chrome 错误行：",
+    ),
+    "Нужно полное имя сервера под googlevideo.com или youtube.com.": (
+        "Enter a full hostname under googlevideo.com or youtube.com.",
+        "请输入 googlevideo.com 或 youtube.com 下的完整主机名。",
+    ),
+    "Проверяю {0}…": (
+        "Checking {0}…",
+        "正在检测 {0}…",
+    ),
+    "DNS на ПК: {0}": (
+        "PC DNS: {0}",
+        "本机 DNS：{0}",
+    ),
+    "есть в ai_proxy": (
+        "present in ai_proxy",
+        "已在 ai_proxy 中",
+    ),
+    "не удалось проверить ai_proxy": (
+        "could not check ai_proxy",
+        "无法检查 ai_proxy",
+    ),
+    "IPv4 на ПК {0}: {1}": (
+        "PC IPv4 {0}: {1}",
+        "本机 IPv4 {0}：{1}",
+    ),
+    "Проверка ai_proxy: {0}": (
+        "ai_proxy check: {0}",
+        "ai_proxy 检查：{0}",
+    ),
+    "HTTPS с ПК: HTTP {0}": (
+        "HTTPS from PC: HTTP {0}",
+        "本机 HTTPS：HTTP {0}",
+    ),
+    "HTTPS с ПК: {0}": (
+        "HTTPS from PC: {0}",
+        "本机 HTTPS：{0}",
+    ),
+    "Неизвестный основной прокси: {0}": (
+        "Unknown main proxy: {0}",
+        "未知的主代理：{0}",
+    ),
+    "Через {0}: ": (
+        "Through {0}: ",
+        "通过 {0}：",
+    ),
+    "ошибка подключения": (
+        "connection error",
+        "连接错误",
+    ),
+    "Добавлены домены YouTube. Нажми «Применить список к роутеру», чтобы обновить маршрут.": (
+        "YouTube domains added. Click Apply list to router to update routing.",
+        "已添加 YouTube 域名。点击“将列表应用到路由器”更新路由。",
+    ),
+    "Роутер не применил список доменов.": (
+        "The router did not apply the domain list.",
+        "路由器未应用域名列表。",
+    ),
+    "Список проксируемых сайтов обновлён: {0} доменов.": (
+        "Proxied domain list updated: {0} domains.",
+        "代理域名列表已更新：{0} 个域名。",
+    ),
+    "Список применён: {0} доменов. DNS на роутере перезапущен.": (
+        "Applied {0} domains. The router's DNS service restarted.",
+        "已应用 {0} 个域名。路由器的 DNS 服务已重启。",
+    ),
+    "Не удалось обновить домены": (
+        "Could not update domains",
+        "无法更新域名",
+    ),
+    "Не удалось прочитать архив целиком (предел 160 МБ).": (
+        "Could not read the whole archive (160 MB limit).",
+        "无法读取完整归档文件（上限 160 MB）。",
+    ),
+    "Небезопасный путь в архиве.": (
+        "Unsafe path in archive.",
+        "归档文件包含不安全的路径。",
+    ),
+    "В архиве отсутствуют настройки сети.": (
+        "The archive does not contain network settings.",
+        "归档文件缺少网络设置。",
+    ),
+    "Копия превышает предел 160 МБ.": (
+        "The backup exceeds the 160 MB limit.",
+        "备份超过 160 MB 的上限。",
+    ),
+    "Копия сохранена: ": (
+        "Backup saved: ",
+        "备份已保存：",
+    ),
+    "Слишком большой файл копии.": (
+        "The backup file is too large.",
+        "备份文件过大。",
+    ),
+    "Выбери копию .flintbackup, созданную этим приложением.": (
+        "Select a .flintbackup file created by this app.",
+        "请选择由本应用创建的 .flintbackup 文件。",
+    ),
+    "Нужен тот же Flint 2 с исходной прошивкой: ": (
+        "Use the same Flint 2 with its original firmware: ",
+        "请使用同一台 Flint 2 和原固件：",
+    ),
+    "Недостаточно места в ": (
+        "Not enough space in ",
+        "空间不足：",
+    ),
+    "Файлы восстановлены. Перезагрузи роутер и подключись по адресу и паролю из копии.": (
+        "Files restored. Reboot the router and reconnect using the address and password from the backup.",
+        "文件已恢复。请重启路由器，并使用备份中的地址和密码重新连接。",
+    ),
+    "\nПроверь отдельно пакеты (отсутствуют или другая версия): ": (
+        "\nCheck these packages separately (missing or different version): ",
+        "\n请单独检查以下软件包（缺失或版本不同）：",
+    ),
+    "Всё необходимое есть.": (
+        "Everything required is installed.",
+        "所需组件均已安装。",
+    ),
+    "Команда на роутере завершилась с кодом {0}.": (
+        "The router command exited with code {0}.",
+        "路由器命令退出，状态码为 {0}。",
+    ),
+    "Восстановление поддерживается на GL-MT6000 со штатной прошивкой GL.iNet.": (
+        "Recovery supports the GL-MT6000 running stock GL.iNet firmware.",
+        "恢复功能支持运行 GL.iNet 原厂固件的 GL-MT6000。",
+    ),
+    "автозапуск ": (
+        "Autostart for ",
+        "自动启动：",
+    ),
+    "dnsmasq с поддержкой ipset": (
+        "dnsmasq with ipset support",
+        "支持 ipset 的 dnsmasq",
+    ),
+    "набор адресов ai_proxy": (
+        "ai_proxy address set",
+        "ai_proxy 地址集合",
+    ),
+    "правило маршрутизации LAN": (
+        "LAN routing rule",
+        "LAN 路由规则",
+    ),
+    "маршрут Discord": (
+        "Discord route",
+        "Discord 路由",
+    ),
+    "подключение правил к firewall": (
+        "firewall rule integration",
+        "防火墙规则集成",
+    ),
+    "контроль redsocks": (
+        "redsocks watchdog",
+        "redsocks 看门狗",
+    ),
+    "порт основного прокси": (
+        "main proxy port",
+        "主代理端口",
+    ),
+    "порт redsocks": (
+        "redsocks port",
+        "redsocks 端口",
+    ),
+    "Неполный комплект восстановления.": (
+        "Incomplete recovery kit.",
+        "恢复包不完整。",
+    ),
+    "Комплект можно сохранить с работающего роутера. Требуется: ": (
+        "Save the kit from a working router. Required: ",
+        "请从工作正常的路由器保存恢复包。需要：",
+    ),
+    "Не удалось прочитать файлы маршрутизации.": (
+        "Could not read the routing files.",
+        "无法读取路由文件。",
+    ),
+    "Комплект восстановления сохранён на этом ПК.": (
+        "Recovery kit saved on this PC.",
+        "恢复包已保存到此电脑。",
+    ),
+    "На этом ПК нет комплекта для этого Flint 2 и версии прошивки.": (
+        "There is no recovery kit on this PC for this Flint 2 and firmware version.",
+        "此电脑中没有适用于该 Flint 2 和固件版本的恢复包。",
+    ),
+    "Недостаточно свободной памяти в /overlay.": (
+        "Not enough free space in /overlay.",
+        "/overlay 可用空间不足。",
+    ),
+    "После установки требуется проверить: ": (
+        "Check after setup: ",
+        "安装后请检查：",
+    ),
+    "Маршрутизация восстановлена. ": (
+        "Routing restored. ",
+        "路由已恢复。",
+    ),
+    "Не удалось запустить отдельный прокси на роутере. Проверь профиль и порт 19883.": (
+        "Could not start a separate proxy on the router. Check the profile and port 19883.",
+        "无法在路由器上启动独立代理。请检查配置和 19883 端口。",
+    ),
+    "Windows не удалось добавить значок в область уведомлений.": (
+        "Windows could not add the notification area icon.",
+        "Windows 无法添加通知区域图标。",
+    ),
+    "Открыть Flint Proxy Manager": (
+        "Open Flint Proxy Manager",
+        "打开 Flint Proxy Manager",
+    ),
+    "Выход": (
+        "Exit",
+        "退出",
+    ),
+    "Настройки": (
+        "Settings",
+        "设置",
+    ),
+    "Язык интерфейса": (
+        "Interface language",
+        "界面语言",
+    ),
+    "Сохранить": (
+        "Save",
+        "保存",
+    ),
+    "Язык изменится при следующем запуске программы.": (
+        "The language will change next time you start the app.",
+        "语言将在下次启动应用时更改。",
+    ),
+    "Выбор языка сохранён. Выйди из приложения через меню в трее и запусти его снова.": (
+        "Language saved. Exit the app from the tray menu and open it again.",
+        "语言已保存。请通过托盘菜单退出应用，然后重新打开。",
+    ),
+    "Не удалось сохранить язык: {0}": (
+        "Could not save the language: {0}",
+        "无法保存语言：{0}",
+    ),
+    "Требуются root и dnsmasq с ipset": (
+        "Root and dnsmasq with ipset support are required.",
+        "需要 root 权限和支持 ipset 的 dnsmasq。",
+    ),
+}

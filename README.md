@@ -6,7 +6,7 @@ Happ remains the profile source; this is a companion app, not a plugin inside Ha
 
 ## Setup
 
-The app interface is in Russian. This guide uses English translations of the interface labels.
+The interface supports Russian, English, and Simplified Chinese. To change languages, open the last tab (**Settings**), choose a language, and click **Save**. Exit the app from the Windows notification area and launch it again. This guide uses the English interface labels.
 
 1. Install Python 3.10 or newer for Windows with Tkinter.
 2. Double-click `setup.bat` once to install the SSH library.

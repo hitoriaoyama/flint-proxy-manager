@@ -7,6 +7,8 @@ import shlex
 import tarfile
 import uuid
 
+from localization import tr
+
 SERVICES = ("redsocks", "xray-manual", "xray-discord", "hysteria-manual", "proxy-rules")
 FILES = (
     "usr/bin/xray", "usr/bin/hysteria", "usr/sbin/redsocks", "usr/lib/libevent_core-2.1.so.7",
@@ -21,14 +23,14 @@ READY = "Всё необходимое есть."
 def checked(result):
     code, out, err = result
     if code:
-        raise RuntimeError((err or out).strip() or f"Команда на роутере завершилась с кодом {code}.")
+        raise RuntimeError((err or out).strip() or tr("Команда на роутере завершилась с кодом {0}.", code))
     return out
 
 
 def identity(ssh):
     data = checked(ssh.run("set -e; cat /tmp/sysinfo/board_name /etc/glversion /etc/openwrt_version /sys/class/net/eth0/address")).splitlines()
     if len(data) != 4 or data[0] != "glinet,gl-mt6000":
-        raise ValueError("Восстановление поддерживается на GL-MT6000 со штатной прошивкой GL.iNet.")
+        raise ValueError(tr("Восстановление поддерживается на GL-MT6000 со штатной прошивкой GL.iNet."))
     return "\n".join(data)
 
 
@@ -40,16 +42,16 @@ def kit_path(identity_text):
 def missing(ssh):
     identity(ssh)
     checks = [(f"test -{'x' if p.startswith(('usr/bin/', 'usr/sbin/', 'etc/init.d/')) or p.endswith('.sh') else 's'} /{p}", "/"+p) for p in FILES]
-    checks += [(f"/etc/init.d/{s} enabled", "автозапуск " + s) for s in SERVICES]
+    checks += [(f"/etc/init.d/{s} enabled", tr("автозапуск ") + s) for s in SERVICES]
     checks += [
-        ("dnsmasq -v | grep -qw ipset && dnsmasq --test --conf-file=/etc/dnsmasq.conf", "dnsmasq с поддержкой ipset"),
-        ("ipset list -n | grep -qx ai_proxy", "набор адресов ai_proxy"),
-        ("iptables -t nat -S PREROUTING | grep 'br-lan' | grep -q 'match-set ai_proxy dst'", "правило маршрутизации LAN"),
-        ("iptables -t mangle -S PREROUTING | grep -q 'br-lan .*DISCORD_TPROXY'", "маршрут Discord"),
-        ("uci show firewall | grep -qF \".path='/opt/proxy-rules/apply.sh'\"", "подключение правил к firewall"),
-        ("grep -qFx '* * * * * /opt/proxy-rules/watchdog.sh' /etc/crontabs/root", "контроль redsocks"),
-        ("case $(cat /opt/proxy-rules/current_engine) in xray) p=10808;; hysteria) p=10810;; *) exit 1;; esac; netstat -lnt |grep -q \":$p \"", "порт основного прокси"),
-        ("netstat -lnt |grep -q ':12345 '", "порт redsocks"),
+        ("dnsmasq -v | grep -qw ipset && dnsmasq --test --conf-file=/etc/dnsmasq.conf", tr("dnsmasq с поддержкой ipset")),
+        ("ipset list -n | grep -qx ai_proxy", tr("набор адресов ai_proxy")),
+        ("iptables -t nat -S PREROUTING | grep 'br-lan' | grep -q 'match-set ai_proxy dst'", tr("правило маршрутизации LAN")),
+        ("iptables -t mangle -S PREROUTING | grep -q 'br-lan .*DISCORD_TPROXY'", tr("маршрут Discord")),
+        ("uci show firewall | grep -qF \".path='/opt/proxy-rules/apply.sh'\"", tr("подключение правил к firewall")),
+        ("grep -qFx '* * * * * /opt/proxy-rules/watchdog.sh' /etc/crontabs/root", tr("контроль redsocks")),
+        ("case $(cat /opt/proxy-rules/current_engine) in xray) p=10808;; hysteria) p=10810;; *) exit 1;; esac; netstat -lnt |grep -q \":$p \"", tr("порт основного прокси")),
+        ("netstat -lnt |grep -q ':12345 '", tr("порт redsocks")),
     ]
     script = "\n".join(f"( {cmd} ) >/dev/null 2>&1 || echo {shlex.quote(label)}" for cmd, label in checks)
     return checked(ssh.run(script)).splitlines()
@@ -59,7 +61,7 @@ def entries(blob):
     with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
         members = archive.getmembers()
         if len(members) != len(FILES) or {m.name for m in members} != set(FILES) or any(not m.isfile() or not m.size for m in members):
-            raise ValueError("Неполный комплект восстановления.")
+            raise ValueError(tr("Неполный комплект восстановления."))
         for m in members:
             yield m, archive.extractfile(m).read()
 
@@ -67,14 +69,14 @@ def entries(blob):
 def capture(ssh, crypt):
     absent = missing(ssh)
     if absent:
-        raise RuntimeError("Комплект можно сохранить с работающего роутера. Требуется: " + ", ".join(absent))
+        raise RuntimeError(tr("Комплект можно сохранить с работающего роутера. Требуется: ") + ", ".join(absent))
     path = kit_path(identity(ssh))
     with ssh.transport.open_session(timeout=15) as ch:
         ch.settimeout(120)
         ch.exec_command("cd / && tar -chzf - " + " ".join(FILES))
         blob = ch.makefile("rb").read()
         if ch.recv_exit_status():
-            raise RuntimeError("Не удалось прочитать файлы маршрутизации.")
+            raise RuntimeError(tr("Не удалось прочитать файлы маршрутизации."))
     for _ in entries(blob):
         pass
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -84,24 +86,25 @@ def capture(ssh, crypt):
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
-    return "Комплект восстановления сохранён на этом ПК."
+    return tr("Комплект восстановления сохранён на этом ПК.")
 
 
 def install(ssh, crypt):
     absent = missing(ssh)
     if not absent:
-        return READY
+        return tr(READY)
     path = kit_path(identity(ssh))
     if not path.is_file():
-        raise RuntimeError("На этом ПК нет комплекта для этого Flint 2 и версии прошивки.")
+        raise RuntimeError(tr("На этом ПК нет комплекта для этого Flint 2 и версии прошивки."))
     blob = crypt(path.read_bytes(), False)
-    checked(ssh.run("test \"$(id -u)\" = 0 && dnsmasq -v | grep -qw ipset || { echo 'Требуются root и dnsmasq с ipset'; exit 1; }"))
+    if ssh.run('test "$(id -u)" = 0 && dnsmasq -v | grep -qw ipset')[0]:
+        raise RuntimeError(tr("Требуются root и dnsmasq с ipset"))
     # Validate the complete archive before the first change.
     files = list(entries(blob))
     space = int(checked(ssh.run("df -Pk /overlay | tail -1 | awk '{print $4}'")).strip()) * 1024
     required = sum(m.size for m, _ in files if "/"+m.name in absent)
     if space < required + 2*1024*1024:
-        raise ValueError("Недостаточно свободной памяти в /overlay.")
+        raise ValueError(tr("Недостаточно свободной памяти в /overlay."))
     for m, data in files:
         dest = "/" + m.name
         if m.name == "etc/dnsmasq.conf":
@@ -142,5 +145,5 @@ sleep 2
 """, timeout=120))
     absent = missing(ssh)
     if absent:
-        raise RuntimeError("После установки требуется проверить: " + ", ".join(absent))
-    return "Маршрутизация восстановлена. " + READY
+        raise RuntimeError(tr("После установки требуется проверить: ") + ", ".join(absent))
+    return tr("Маршрутизация восстановлена. ") + tr(READY)
