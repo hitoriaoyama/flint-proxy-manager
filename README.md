@@ -4,7 +4,11 @@ A small Windows companion app for the Flint 2 router. It imports Happ links and 
 
 Happ remains the profile source; this is a companion app, not a plugin inside Happ. In Happ, swipe right on the server entry, tap the purple arrow, then choose **Copy to Clipboard** or **JSON**. Paste a supported individual link, subscription URL, or Xray JSON object/array. Happ documents link formats in its [protocol guide](https://www.happ.su/main/dev-docs/examples-of-links-and-parameters) and sharing steps in its [configuration sharing guide](https://www.happ.su/main/faq/share-configuration). Encrypted `happ://crypto...` subscriptions are not decoded; standard unencrypted subscriptions are supported. Shadowsocks plugin parameters and unsupported VMess transports are rejected with an error.
 
-## Setup
+## Windows installer
+
+Download the x64 setup from [GitHub Releases](https://github.com/hitoriaoyama/flint-proxy-manager/releases/latest). The installer includes Python and the app dependencies. It installs for the current Windows user and adds a Start menu shortcut. Close any running copy from the notification area before updating.
+
+## Run from source
 
 The interface supports Russian, English, and Simplified Chinese. To change languages, open **Settings** in the sidebar, choose a language, and click **Save**. Exit the app from the Windows notification area and launch it again. This guide uses the English interface labels.
 
@@ -18,6 +22,10 @@ The app expects the router's existing Flint 2 setup: Xray at `/usr/bin/xray`, th
 The **Statistics** tab reads CPU usage, memory, load averages, uptime, `/overlay` storage, receive/transmit rates for WAN and `br-lan`, and service status including zapret when installed. Auto-refresh runs every five seconds while this page is open and the window is visible. These are read-only checks and counters.
 
 The **Console** tab runs shell commands on the router over the current SSH connection as the connected user. Commands run one at a time and are not persistent interactive sessions, so terminal editors such as `vi` are not available there. Use **Router Files** to browse directories, open UTF-8 text files up to 2 MB, edit them, and save changes over SSH. Saving replaces the file with a temporary copy in the same directory and preserves its permission bits. Binary files, larger files, and paths the SSH user cannot access cannot be edited. The router needs the standard `base64`, `wc`, `ls`, and `readlink` commands.
+
+### Build the Windows installer
+
+With PyInstaller installed in the same Python environment as the app dependencies, run `.\installer\build.ps1`. The script uses the Windows .NET Framework C# compiler and writes the installer and its SHA-256 checksum to `dist/release`.
 
 ## Chinese edition (CN) and a missing VPN menu
 
