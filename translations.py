@@ -1754,4 +1754,8 @@ MESSAGES = {
     'Автовыбор переключил сервер после сбоя загрузки и повторного замера.': ('Auto Select switched servers after a download failure and a repeat check.', '自动选择在下载失败并复测后切换了服务器。'),
     "Показать вывод": ("Show output", "显示输出"),
     "Скрыть вывод": ("Hide output", "隐藏输出"),
+    "Аппаратный регион: CN. Если в панели GL.iNet нет VPN, проверь раздел о китайской версии в README.": (
+        "Hardware region: CN. If the GL.iNet VPN menu is missing, see the CN edition section in the README.",
+        "硬件地区：CN。如果 GL.iNet 管理面板没有 VPN 菜单，请参阅 README 中的中国版说明。",
+    ),
 }

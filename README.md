@@ -19,6 +19,40 @@ The **Statistics** tab reads CPU usage, memory, load averages, uptime, `/overlay
 
 The **Console** tab runs shell commands on the router over the current SSH connection as the connected user. Commands run one at a time and are not persistent interactive sessions, so terminal editors such as `vi` are not available there. Use **Router Files** to browse directories, open UTF-8 text files up to 2 MB, edit them, and save changes over SSH. Saving replaces the file with a temporary copy in the same directory and preserves its permission bits. Binary files, larger files, and paths the SSH user cannot access cannot be edited. The router needs the standard `base64`, `wc`, `ls`, and `readlink` commands.
 
+## Chinese edition (CN) and a missing VPN menu
+
+GL.iNet says its [CN firmware omits VPN functionality](https://forum.gl-inet.com/t/how-to-migrate-vpn-client-wireguard-openvpn-backend-modules-to-the-new-format-without-a-full-device-reset/71120). Flint Proxy Manager reads the hardware region on stock GL-MT6000 routers and displays a notice when it detects CN. Language and hardware region are separate settings.
+
+On a stock Flint 2, you can check the hardware region over SSH:
+
+```sh
+cat /proc/gl-hw-info/country_code
+```
+
+GL.iNet [does not provide an official CN-to-Global conversion](https://forum.gl-inet.com/t/flint-2-gl-mt6000-cn-to-global/48523/2). The following [community workaround](https://github.com/wifiway123/gl-country/blob/main/README.md) writes directly to the factory region field on the **GL-MT6000 with its original partition layout**. Only consider it if the VPN menu is missing, the check above prints `CN`, and the two bytes at offset 136 below read exactly `CN`. A firmware build that omits the VPN components may still require a compatible firmware or the missing components.
+
+1. Before writing, back up `/dev/mmcblk0p2` and copy the image off the router. The app's settings backup does not include this partition. Run this from an authenticated SSH shell on the router, then copy `/tmp/flint-factory.bin` to a private location on your PC.
+
+   ```sh
+   (umask 077; dd if=/dev/mmcblk0p2 of=/tmp/flint-factory.bin bs=64K)
+   dd if=/dev/mmcblk0p2 bs=1 skip=136 count=2 2>/dev/null; printf '\n'
+   ```
+
+2. After saving the backup, run the guarded write over SSH. It sends exactly two bytes. An ordinary `echo "US"` adds a newline and would overwrite an extra byte.
+
+   ```sh
+   [ "$(cat /tmp/sysinfo/board_name)" = glinet,gl-mt6000 ] &&
+   [ -f /etc/glversion ] &&
+   [ "$(cat /proc/gl-hw-info/country_code)" = CN ] &&
+   [ "$(dd if=/dev/mmcblk0p2 bs=1 skip=136 count=2 2>/dev/null)" = CN ] &&
+   printf '%s' US | dd of=/dev/mmcblk0p2 bs=1 seek=136 count=2 conv=notrunc &&
+   sync &&
+   [ "$(dd if=/dev/mmcblk0p2 bs=1 skip=136 count=2 2>/dev/null)" = US ] &&
+   reboot
+   ```
+
+   If a check fails or the bytes differ, stop. The app itself only reads the region. Use Wi-Fi settings allowed in your location.
+
 ## Connection overview
 
 The **Connection** page shows the routing mode, the active proxy or tunnel type, and router DNS configuration. The app refreshes this status while the page is open and visible. Connection and router actions are available from the same page. Other tools are in the sidebar, and **Show output** opens the live output panel. Click **Check internet and DNS** to check this PC's public IPv4 and IPv6 with Cloudflare and request a DNS answer from the router. These results apply to the test destinations. DNS reachability alone does not verify how the router forwarded the query.

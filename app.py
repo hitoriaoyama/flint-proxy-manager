@@ -189,6 +189,16 @@ class RouterSSH:
         self.close()
         raise RuntimeError(tr("Роутер не принял логин или пароль."))
 
+    def flint_hardware_region(self) -> str:
+        """Read the hardware region on the stock GL-MT6000 without changing it."""
+        code, result, _ = self.run(
+            'test "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = glinet,gl-mt6000 '
+            '&& test -f /etc/glversion && cat /proc/gl-hw-info/country_code',
+            timeout=5,
+        )
+        region = result.strip().upper()
+        return region if code == 0 and re.fullmatch(r"[A-Z]{2}", region) else ""
+
     def _known_hosts_path(self) -> str:
         return os.path.join(os.path.expanduser("~"), ".ssh", "known_hosts")
 
@@ -1345,6 +1355,10 @@ class ManagerApp:
         ttk.Checkbutton(connection, text=tr("Запомнить пароль"), variable=self.remember_password_var,
                         command=self.remember_password_changed).grid(row=2, column=0, columnspan=4,
                                                                      sticky="w", pady=(6, 0))
+        self.cn_notice = ttk.Label(connection, text=tr("Аппаратный регион: CN. Если в панели GL.iNet нет VPN, проверь раздел о китайской версии в README."),
+                  wraplength=600, justify="left", style="Region.TLabel")
+        self.cn_notice.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.cn_notice.grid_remove()
         summary = ttk.LabelFrame(tab, text=tr("Состояние Flint 2"), padding=11)
         summary.pack(fill="x")
         self.overview_fields = {}
@@ -2178,6 +2192,7 @@ class ManagerApp:
         password, remember = self.password_var.get(), self.remember_password_var.get()
         self.connecting = True
         self.connect_button.state(["disabled"])
+        self.cn_notice.grid_remove()
         self.reset_overview()
         self.cancel_stats_timer()
         self.folder_request += 1
@@ -2215,6 +2230,10 @@ class ManagerApp:
                 ssh = RouterSSH(host, user, password, trust_prompt=trust)
                 _, engine, _ = ssh.run("if [ -f /opt/proxy-rules/current_engine ]; then cat /opt/proxy-rules/current_engine; fi")
                 _, dnsmasq, _ = ssh.run("if [ -f /etc/dnsmasq.conf ]; then cat /etc/dnsmasq.conf; fi")
+                try:
+                    region = ssh.flint_hardware_region()
+                except (OSError, RuntimeError, paramiko.SSHException):
+                    region = ""
                 error = None
                 if remember and not self.closing.is_set():
                     try:
@@ -2224,17 +2243,17 @@ class ManagerApp:
                 if self.closing.is_set():
                     ssh.close()
                 else:
-                    self.root.after(0, finish, ssh, engine.strip(), domains_from_dnsmasq(dnsmasq), None, error)
+                    self.root.after(0, finish, ssh, engine.strip(), domains_from_dnsmasq(dnsmasq), None, error, region)
             except Exception as exc:
                 if ssh:
                     ssh.close()
                 if not self.closing.is_set():
                     try:
-                        self.root.after(0, finish, None, "", [], str(exc), None)
+                        self.root.after(0, finish, None, "", [], str(exc), None, "")
                     except (RuntimeError, tk.TclError):
                         pass
 
-        def finish(ssh, engine, domains, error, save_error):
+        def finish(ssh, engine, domains, error, save_error, region):
             self.connecting = False
             self.connect_button.state(["!disabled"])
             if error is not None:
@@ -2244,6 +2263,8 @@ class ManagerApp:
                 messagebox.showerror(tr("Ошибка подключения"), error, parent=self.root)
                 return
             self.ssh = ssh
+            if region == "CN":
+                self.cn_notice.grid()
             self.password_var.set("")
             self.engine_var.set(tr("Основной прокси: {0}", engine or tr("не определён")))
             self.domains = domains

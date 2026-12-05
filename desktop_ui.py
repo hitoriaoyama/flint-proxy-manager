@@ -24,6 +24,7 @@ def configure(root):
     style.configure("TFrame", background=SURFACE)
     style.configure("Page.TFrame", background=PAGE)
     style.configure("TLabel", background=SURFACE, foreground=INK)
+    style.configure("Region.TLabel", foreground="#79500D", background="#FFF4DB", padding=(8, 5))
     style.configure("Muted.TLabel", foreground=MUTED)
     style.configure("Title.TLabel", font=("Segoe UI", 19, "bold"), background=PAGE)
     style.configure("Caption.TLabel", foreground=MUTED, font=("Segoe UI", 10, "bold"))
