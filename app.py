@@ -22,6 +22,7 @@ from guest_tunnel import build_guest_config
 import connection_status
 import desktop_ui
 from event_history import EventHistory, MESSAGES as EVENT_MESSAGES
+import factory_region
 import full_vpn
 import quality_selection
 import router_backup
@@ -1355,9 +1356,12 @@ class ManagerApp:
         ttk.Checkbutton(connection, text=tr("Запомнить пароль"), variable=self.remember_password_var,
                         command=self.remember_password_changed).grid(row=2, column=0, columnspan=4,
                                                                      sticky="w", pady=(6, 0))
-        self.cn_notice = ttk.Label(connection, text=tr("Аппаратный регион: CN. Если в панели GL.iNet нет VPN, проверь раздел о китайской версии в README."),
-                  wraplength=600, justify="left", style="Region.TLabel")
-        self.cn_notice.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.cn_notice = ttk.Frame(connection)
+        self.cn_notice.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        ttk.Label(self.cn_notice, text=tr("Аппаратный регион: CN"), style="Region.TLabel").pack(side="left")
+        self.region_button = ttk.Button(self.cn_notice, text=tr("Сменить регион CN → US…"),
+                                        command=self.change_factory_region)
+        self.region_button.pack(side="left", padx=8)
         self.cn_notice.grid_remove()
         summary = ttk.LabelFrame(tab, text=tr("Состояние Flint 2"), padding=11)
         summary.pack(fill="x")
@@ -2181,6 +2185,79 @@ class ManagerApp:
         self.domains = domains
         self.refresh_domains()
         self.check_proxy_status()
+
+    def change_factory_region(self):
+        title = tr("Смена аппаратного региона")
+        try:
+            ssh = self.require_connection()
+        except RuntimeError as exc:
+            messagebox.showinfo(title, str(exc), parent=self.root)
+            return
+        if self.ping_running or self.auto_cancel is not None or self.console_busy:
+            messagebox.showinfo(title, tr("Останови автовыбор и дождись завершения текущей команды."), parent=self.root)
+            return
+        filename = filedialog.asksaveasfilename(
+            parent=self.root, title=tr("Сохранить копию заводского раздела"),
+            initialfile=datetime.now().strftime("Flint2-factory-CN-%Y%m%d-%H%M%S.flintfactory"),
+            defaultextension=".flintfactory", filetypes=[("Flint 2 Factory Backup", "*.flintfactory")])
+        if not filename:
+            return
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill="both", expand=True)
+        status = tk.StringVar(value=tr("Сохраняю копию заводского раздела…"))
+        ttk.Label(frame, textvariable=status, wraplength=480, justify="left").pack(anchor="w")
+
+        def finish(error, written=False, rebooting=False):
+            dialog.destroy()
+            if written:
+                self.cn_notice.grid_remove()
+                self.stop_pinned()
+                self.reset_overview()
+            if rebooting:
+                self.status_var.set(tr("Роутер перезагружается…"))
+                messagebox.showinfo(title, tr("Регион US записан. После перезагрузки подключись к Flint 2 снова."), parent=self.root)
+            elif error:
+                messagebox.showerror(title, error, parent=self.root)
+
+        def prepare():
+            try:
+                mode = full_vpn.status(ssh)
+                if mode != "off":
+                    raise RuntimeError(tr("Перед сменой региона отключи полный VPN."))
+                sha = factory_region.save_backup(ssh, filename, SubscriptionVault._crypt)
+            except Exception as exc:
+                self.root.after(0, finish, str(exc))
+            else:
+                self.root.after(0, confirm, sha)
+
+        def confirm(sha):
+            if not messagebox.askyesno(title, tr(
+                "Копия сохранена: {0}\n\nЗаписать US в заводской раздел и перезагрузить роутер? "
+                "Подключённые устройства временно потеряют сеть.", filename), parent=dialog):
+                finish(None)
+                return
+            status.set(tr("Меняю регион на US…"))
+
+            def apply():
+                written = False
+                try:
+                    factory_region.write_us(ssh, sha)
+                    written = True
+                    factory_region.reboot_router(ssh)
+                except Exception as exc:
+                    self.root.after(0, finish, str(exc), written)
+                else:
+                    self.root.after(0, finish, None, True, True)
+
+            threading.Thread(target=apply, daemon=True).start()
+
+        threading.Thread(target=prepare, daemon=True).start()
 
     def connect_router(self) -> None:
         if self.connecting:
