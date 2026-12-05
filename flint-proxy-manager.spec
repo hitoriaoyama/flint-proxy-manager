@@ -10,7 +10,7 @@ a = Analysis(
     ['app.py'],
     pathex=[],
     binaries=[(str(abi3t), '.')] if abi3t.is_file() else [],
-    datas=[],
+    datas=[('full_vpn_router.sh', '.')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

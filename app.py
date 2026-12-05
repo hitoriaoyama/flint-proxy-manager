@@ -18,6 +18,12 @@ import time
 import tkinter as tk
 import uuid
 from localization import LANGUAGES, load_language, save_language, tr
+from guest_tunnel import build_guest_config
+import connection_status
+import desktop_ui
+from event_history import EventHistory, MESSAGES as EVENT_MESSAGES
+import full_vpn
+import quality_selection
 import router_backup
 import routing_recovery
 from ctypes import wintypes
@@ -44,6 +50,7 @@ DNSMASQ_PATH = "/etc/dnsmasq.conf"
 DOMAIN_BEGIN = "# BEGIN FLINT PROXY MANAGER"
 DOMAIN_END = "# END FLINT PROXY MANAGER"
 AI_IPSET_SUFFIX = "/ai_proxy"
+JAPAN_DOMAIN_SUFFIX = "jp"
 HAPP_LINK_RE = re.compile(r"(?:vless|vmess|trojan|shadowsocks|ss|hysteria2|hy2|socks5?)://[^\s\"']+", re.I)
 
 
@@ -152,7 +159,7 @@ class RouterPasswordVault:
 
 
 class RouterSSH:
-    def __init__(self, host: str, username: str, password: str, port: int = 22):
+    def __init__(self, host: str, username: str, password: str, port: int = 22, trust_prompt=None):
         if paramiko is None:
             if getattr(sys, "frozen", False):
                 raise RuntimeError(tr("Не удалось загрузить SSH-компонент приложения: {0}", SSH_IMPORT_ERROR))
@@ -160,7 +167,13 @@ class RouterSSH:
         self.host = host
         self.username = username
         self.port = port
-        self.transport = paramiko.Transport((host, port))
+        self.trust_prompt = trust_prompt
+        connection = socket.create_connection((host, port), timeout=8)
+        try:
+            self.transport = paramiko.Transport(connection)
+        except BaseException:
+            connection.close()
+            raise
         self.transport.banner_timeout = 12
         self.transport.auth_timeout = 12
         try:
@@ -196,7 +209,8 @@ class RouterSSH:
             raise RuntimeError(tr("SSH-ключ роутера изменился. Подключение остановлено; проверь ключ роутера вручную."))
 
         fingerprint = base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode("ascii").rstrip("=")
-        accepted = messagebox.askyesno(
+        prompt = self.trust_prompt or messagebox.askyesno
+        accepted = prompt(
             tr("Проверка SSH-ключа"),
             tr("Для этого роутера ещё нет сохранённого SSH-ключа.\n\nАдрес: {0}\nАлгоритм: {1}\nSHA-256: {2}\n\nЕсли это твой Flint 2 и адрес верный, сохранить этот ключ?", lookup_host, key.get_name(), fingerprint),
         )
@@ -831,6 +845,8 @@ def general_config(profile: dict) -> str:
 
 def valid_domain(value: str) -> str:
     value = value.strip().lower()
+    if value in ("jp", "jp.", ".jp", ".jp.", "*.jp", "*.jp."):
+        return JAPAN_DOMAIN_SUFFIX
     value = re.sub(r"^https?://", "", value)
     value = value.split("/", 1)[0].split(":", 1)[0].rstrip(".")
     try:
@@ -945,8 +961,13 @@ class ManagerApp:
         self.root = root
         self.language = language
         self.root.title(APP_NAME)
-        self.root.geometry("1040x760")
-        self.root.minsize(820, 620)
+        self.root.geometry("1140x760")
+        self.root.minsize(930, 640)
+        desktop_ui.configure(root)
+        self.connecting = False
+        self.closing = threading.Event()
+        self.stats_visible = False
+        self.files_loaded = False
         self.ssh: RouterSSH | None = None
         self.profiles: list[dict] = []
         self.ping_running = False
@@ -984,6 +1005,11 @@ class ManagerApp:
         self.stats_status_var = tk.StringVar(value=tr("Подключись к роутеру, чтобы начать сбор статистики"))
         self.proxy_status_var = tk.StringVar(value=tr("Статус прокси неизвестен"))
         self.proxy_status_running = False
+        self.overview_request = 0
+        self.overview_after = None
+        self.overview_busy = False
+        self.overview_shown = False
+        self.overview_route = None
         self.stats_vars = {
             "cpu": tk.StringVar(value="—"),
             "memory": tk.StringVar(value="—"),
@@ -1006,7 +1032,13 @@ class ManagerApp:
 
         self.auto_cancel = None
         self.auto_current = None
+        self.auto_profile = None
         self.pinned = None
+        self.pinned_watch = None
+        appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
+        self.event_history = EventHistory(os.path.join(appdata, "FlintProxyManager", "events.json"))
+        self.vpn_expiry_seen = {row['id'] for row in self.event_history.items
+                                if row['code'] == 'rollback_timeout' and row.get('id')}
         self._build_ui()
         self.refresh_subscription_list()
         if self.subscription_load_error:
@@ -1023,35 +1055,36 @@ class ManagerApp:
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window if self.tray else self.close)
 
     def _build_ui(self) -> None:
-        connection = ttk.LabelFrame(self.root, text=tr("Подключение к Flint 2"), padding=8)
-        connection.pack(fill="x", padx=10, pady=(10, 5))
-        ttk.Label(connection, text=tr("Адрес")).grid(row=0, column=0, sticky="w")
-        ttk.Entry(connection, textvariable=self.host_var, width=18).grid(row=0, column=1, padx=4)
-        ttk.Label(connection, text=tr("Пользователь")).grid(row=0, column=2, sticky="w", padx=(8, 0))
-        ttk.Entry(connection, textvariable=self.user_var, width=12).grid(row=0, column=3, padx=4)
-        ttk.Label(connection, text=tr("Пароль")).grid(row=0, column=4, sticky="w", padx=(8, 0))
-        ttk.Entry(connection, textvariable=self.password_var, width=16, show="•").grid(row=0, column=5, padx=4)
-        ttk.Button(connection, text=tr("Подключить"), command=self.connect_router).grid(row=0, column=6, padx=(6, 0))
-        ttk.Button(connection, text=tr("Настройка маршрутизации"), command=self.routing_setup).grid(row=0, column=7, padx=4)
-        ttk.Label(connection, textvariable=self.status_var).grid(row=1, column=0, columnspan=6, sticky="w", pady=(7, 0))
-        ttk.Checkbutton(connection, text=tr("Запомнить пароль"), variable=self.remember_password_var, command=self.remember_password_changed).grid(row=1, column=6, sticky="e", pady=(5, 0))
+        shell = ttk.Frame(self.root, style="Page.TFrame")
+        shell.pack(fill="both", expand=True)
+        workspace = ttk.Frame(shell, padding=(14, 12, 14, 0), style="Page.TFrame")
+        workspace.pack(side="right", fill="both", expand=True)
+        heading = ttk.Frame(workspace, style="Page.TFrame")
+        heading.pack(fill="x", pady=(0, 9))
+        self.page_title = ttk.Label(heading, style="Title.TLabel")
+        self.page_title.pack(side="left")
+        self.status_badge = tk.Label(heading, textvariable=self.status_var, padx=10, pady=4,
+                                     bg="#E2E9F3", fg="#344C68", font=("Segoe UI", 10, "bold"))
+        self.status_badge.pack(side="right")
 
-        ttk.Button(connection, text=tr("Резервные копии…"), command=self.router_backups).grid(row=1, column=7, padx=4, pady=3)
+        notebook = ttk.Notebook(workspace, style="Pages.TNotebook")
+        notebook.pack(fill="both", expand=True)
 
-        notebook = ttk.Notebook(self.root)
-        notebook.pack(fill="both", expand=True, padx=10, pady=5)
+        self._build_connection_overview(notebook)
 
         proxy_tab = ttk.Frame(notebook, padding=10)
         notebook.add(proxy_tab, text=tr("Серверы"))
         ttk.Label(proxy_tab, text=tr("Вставь ссылку/подписку Happ (VLESS, VMess, Trojan, Shadowsocks, SOCKS, Hysteria 2) или Xray JSON:")).pack(anchor="w")
-        self.profile_text = tk.Text(proxy_tab, height=8, wrap="word")
+        self.profile_text = tk.Text(proxy_tab, height=5, width=1, wrap="word")
         self.profile_text.pack(fill="x", pady=6)
         buttons = ttk.Frame(proxy_tab)
         buttons.pack(fill="x")
         ttk.Button(buttons, text=tr("Загрузить профили / подписку"), command=self.load_profiles).pack(side="left")
         ttk.Button(buttons, text=tr("Проверить задержку и выбрать лучший"), command=self.ping_profiles).pack(side="left", padx=(6, 0))
-        ttk.Label(buttons, text=tr("Профиль:")).pack(side="left", padx=(12, 4))
-        self.profile_combo = ttk.Combobox(buttons, textvariable=self.profile_var, state="readonly", width=44)
+        selected = ttk.Frame(proxy_tab)
+        selected.pack(fill="x", pady=(10, 0))
+        ttk.Label(selected, text=tr("Профиль:")).pack(side="left", padx=(0, 8))
+        self.profile_combo = ttk.Combobox(selected, textvariable=self.profile_var, state="readonly", width=28)
         self.profile_combo.pack(side="left", fill="x", expand=True)
         self.ping_var = tk.StringVar(value=tr("Пинг ещё не измерялся"))
         ttk.Label(proxy_tab, textvariable=self.ping_var).pack(anchor="w", pady=(5, 0))
@@ -1066,12 +1099,24 @@ class ManagerApp:
         automatic = ttk.Frame(notebook, padding=12)
         notebook.add(automatic, text=tr("Автовыбор"))
         self.auto_minutes = tk.StringVar(value="15")
+        modes = ttk.Frame(automatic)
+        modes.pack(fill="x", pady=(0, 7))
+        self.auto_mode = tk.StringVar(value="latency")
+        self.auto_mode_buttons = []
+        for label, value in (("По задержке", "latency"), ("По качеству связи", "quality")):
+            button = ttk.Radiobutton(modes, text=tr(label), value=value, variable=self.auto_mode)
+            button.pack(side="left", padx=(0, 14))
+            self.auto_mode_buttons.append(button)
+        ttk.Label(automatic, wraplength=680, justify="left", text=tr(
+            "Режим качества проверяет скорость и сбои. До 10 МБ тестовых загрузок за цикл."
+        )).pack(anchor="w", pady=(0, 7))
+
         ttk.Label(automatic, text=tr("Интервал после окончания замера, минут")).pack(anchor="w")
         ttk.Spinbox(automatic, from_=1, to=1440, textvariable=self.auto_minutes, width=8).pack(anchor="w")
         self.auto_button = ttk.Button(automatic, text=tr("Запустить автовыбор"), command=self.toggle_auto)
         self.auto_button.pack(anchor="w", pady=6)
         self.auto_status = tk.StringVar(value=tr("Серверы берутся из всех сохранённых подписок."))
-        ttk.Label(automatic, textvariable=self.auto_status).pack(anchor="w")
+        ttk.Label(automatic, textvariable=self.auto_status, wraplength=720, justify="left").pack(anchor="w")
         ttk.Button(automatic, text=tr("Свернуть в фон"), command=self.hide_window).pack(anchor="w", pady=6)
         fixed = ttk.LabelFrame(automatic, text=tr("Постоянный сервер для приложений"), padding=8)
         fixed.pack(fill="x", pady=12)
@@ -1079,6 +1124,12 @@ class ManagerApp:
         self.fixed_label = tk.StringVar(value=tr("Для приложений с поддержкой SOCKS5."))
         ttk.Label(fixed, textvariable=self.fixed_label).pack(anchor="w", pady=4)
         ttk.Button(fixed, text=tr("Открыть Chrome или Edge через постоянный сервер"), command=self.open_pinned_browser).pack(anchor="w")
+        ttk.Button(fixed, text=tr("Экспорт туннеля для виртуальной машины…"), command=self.export_guest_tunnel).pack(anchor="w")
+        self.pinned_speed_button = ttk.Button(fixed, text=tr("Проверить скорость постоянного сервера"),
+                                             command=self.check_pinned_speed, state="disabled")
+        self.pinned_speed_button.pack(anchor="w", pady=4)
+        self.pinned_speed_result = tk.StringVar()
+        ttk.Label(fixed, textvariable=self.pinned_speed_result, wraplength=680, justify="left").pack(anchor="w")
         ttk.Button(fixed, text=tr("Отключить постоянный сервер"), command=self.stop_pinned).pack(anchor="w")
 
         sites_tab = ttk.Frame(notebook, padding=10)
@@ -1094,15 +1145,19 @@ class ManagerApp:
         ttk.Button(add_row, text=tr("Добавить"), command=self.add_domain).pack(side="left", padx=5)
         self.domain_feedback = tk.StringVar()
         ttk.Label(sites_tab, textvariable=self.domain_feedback, wraplength=760).pack(anchor="w")
-        self.domain_list = tk.Listbox(sites_tab, height=16, selectmode=tk.EXTENDED)
+        self.domain_list = tk.Listbox(sites_tab, height=12, selectmode=tk.EXTENDED)
         self.domain_list.pack(fill="both", expand=True, pady=4)
         domain_buttons = ttk.Frame(sites_tab)
         domain_buttons.pack(fill="x")
         ttk.Button(domain_buttons, text=tr("Удалить выбранные"), command=self.remove_domains).pack(side="left")
         ttk.Button(domain_buttons, text=tr("Добавить домены YouTube"), command=self.add_youtube_domains).pack(side="left", padx=(6, 0))
-        self.video_check_button = ttk.Button(domain_buttons, text=tr("Проверить видеосервер"), command=self.check_video_host)
+        ttk.Button(domain_buttons, text=tr("Добавить зону .jp"), command=self.add_japan_zone).pack(
+            side="left", padx=(6, 0))
+        site_checks = ttk.Frame(sites_tab)
+        site_checks.pack(fill="x", pady=(5, 0))
+        self.video_check_button = ttk.Button(site_checks, text=tr("Проверить видеосервер"), command=self.check_video_host)
         self.video_check_button.pack(side="left", padx=5)
-        ttk.Button(domain_buttons, text=tr("Применить список к роутеру"), command=self.apply_domains).pack(side="right")
+        ttk.Button(site_checks, text=tr("Применить список к роутеру"), command=self.apply_domains).pack(side="right")
         ttk.Label(sites_tab, text=tr("После добавления устройства должны использовать Flint 2 как DNS; иногда нужно переподключить сайт, чтобы он запросил DNS заново."), wraplength=760).pack(anchor="w", pady=(8, 0))
 
         stats_tab = ttk.Frame(notebook, padding=10)
@@ -1216,6 +1271,8 @@ class ManagerApp:
         ttk.Label(file_actions, textvariable=self.open_file_status_var).pack(side="left", fill="x", expand=True)
         ttk.Button(file_actions, text=tr("Сохранить файл"), command=self.save_router_file).pack(side="right")
 
+        self._build_event_history(notebook)
+
         settings = ttk.Frame(notebook, padding=14)
         notebook.add(settings, text=tr("Настройки"))
         ttk.Label(settings, text=tr("Язык интерфейса")).pack(anchor="w")
@@ -1239,14 +1296,286 @@ class ManagerApp:
         ttk.Button(settings, text=tr("Сохранить"), command=save_selected_language).pack(anchor="w", pady=(10, 4))
         ttk.Label(settings, textvariable=feedback, wraplength=640).pack(anchor="w")
 
-        output = ttk.LabelFrame(self.root, text=tr("Результат"), padding=6)
-        output.pack(fill="x", padx=10, pady=(3, 10))
-        self.output = tk.Text(output, height=5, wrap="word", state="disabled")
-        self.output.pack(fill="x")
+        self.navigation = desktop_ui.Navigation(shell, notebook)
+        footer = ttk.Frame(workspace, style="Page.TFrame")
+        footer.pack(fill="x", pady=(6, 8))
+        log_body = ttk.Frame(workspace)
+        self.output = tk.Text(log_body, height=5, width=1, wrap="word", state="disabled")
+        log_scroll = ttk.Scrollbar(log_body, orient="vertical", command=self.output.yview)
+        log_scroll.pack(side="right", fill="y")
+        self.output.configure(yscrollcommand=log_scroll.set)
+        self.output.pack(side="left", fill="both", expand=True)
+
+        def toggle_log():
+            if log_body.winfo_manager():
+                log_body.pack_forget()
+                log_button.configure(text=tr("Показать вывод"))
+            else:
+                log_body.pack(fill="x", pady=(0, 8))
+                log_button.configure(text=tr("Скрыть вывод"))
+
+        log_button = ttk.Button(footer, text=tr("Показать вывод"), command=toggle_log)
+        log_button.pack(side="right")
+        self.page_widgets = notebook
+        self.stats_tab = str(stats_tab)
+        self.files_tab = str(files_tab)
+        notebook.bind("<<NotebookTabChanged>>", self.on_page_changed, add=True)
+        self.root.bind("<Map>", self.on_window_map, add=True)
+        self.root.bind("<Unmap>", self.on_window_unmap, add=True)
+        self.on_page_changed()
+
+    def _build_connection_overview(self, notebook):
+        tab = ttk.Frame(notebook, padding=12)
+        notebook.add(tab, text=tr("Подключение"))
+        connection = ttk.LabelFrame(tab, text=tr("Подключение к Flint 2"), padding=10)
+        connection.pack(fill="x", pady=(0, 12))
+        for column, (label, variable, show, width) in enumerate((
+            ("Адрес", self.host_var, "", 18),
+            ("Пользователь", self.user_var, "", 10),
+            ("Пароль", self.password_var, "•", 15),
+        )):
+            ttk.Label(connection, text=tr(label), style="Muted.TLabel").grid(row=0, column=column, sticky="w")
+            entry = ttk.Entry(connection, textvariable=variable, show=show, width=width)
+            entry.grid(row=1, column=column, sticky="ew", padx=(0, 8), pady=(3, 0))
+            entry.bind("<Return>", lambda _: self.connect_router())
+            connection.columnconfigure(column, weight=1)
+        self.connect_button = ttk.Button(connection, text=tr("Подключить"), style="Accent.TButton",
+                                         command=self.connect_router)
+        self.connect_button.grid(row=1, column=3, sticky="ew")
+        ttk.Checkbutton(connection, text=tr("Запомнить пароль"), variable=self.remember_password_var,
+                        command=self.remember_password_changed).grid(row=2, column=0, columnspan=4,
+                                                                     sticky="w", pady=(6, 0))
+        summary = ttk.LabelFrame(tab, text=tr("Состояние Flint 2"), padding=11)
+        summary.pack(fill="x")
+        self.overview_fields = {}
+
+        def add_row(parent, row, label, key):
+            value = self.overview_fields[key] = tk.StringVar(value="—")
+            ttk.Label(parent, text=tr(label)).grid(row=row, column=0, sticky="nw", padx=(0, 18), pady=4)
+            ttk.Label(parent, textvariable=value, wraplength=500, justify="left").grid(
+                row=row, column=1, sticky="w", pady=4)
+
+        for column, (label, key) in enumerate((
+                ("Режим маршрутизации", "mode"), ("Прокси на роутере", "proxy"), ("DNS на роутере", "dns_mode"))):
+            value = self.overview_fields[key] = tk.StringVar(value="—")
+            card = ttk.Frame(summary, padding=(6, 3))
+            card.grid(row=0, column=column, sticky="nsew", padx=3)
+            summary.columnconfigure(column, weight=1, uniform="metrics")
+            ttk.Label(card, text=tr(label), style="Caption.TLabel", wraplength=165).pack(anchor="w")
+            ttk.Label(card, textvariable=value, style="Metric.TLabel", wraplength=205,
+                      justify="left").pack(anchor="w", pady=(5, 0))
+
+        check = ttk.LabelFrame(tab, text=tr("Проверка с этого ПК"), padding=12)
+        check.pack(fill="x", pady=(10, 0))
+        add_row(check, 0, "Внешний IPv4", "ipv4")
+        add_row(check, 1, "Внешний IPv6", "ipv6")
+        add_row(check, 2, "Ответ на запрос DNS", "dns")
+        self.overview_hint = tk.StringVar(value=tr("Проверка отправит запросы Cloudflare. Результат относится к этому ПК и контрольным адресам."))
+        ttk.Label(check, textvariable=self.overview_hint, wraplength=650, justify="left").grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(7, 4))
+        actions = ttk.Frame(tab)
+        actions.pack(fill="x", pady=10)
+        ttk.Button(actions, text=tr("Обновить"), command=self.refresh_overview).pack(side="left", padx=(0, 8))
+        self.overview_probe = ttk.Button(actions, text=tr("Проверить интернет и DNS"),
+                                         state="disabled", command=lambda: self.refresh_overview(probe=True))
+        self.overview_probe.pack(side="left")
+        controls = ttk.Frame(tab)
+        controls.pack(fill="x")
+        ttk.Button(controls, text=tr("Полный VPN…"), style="Accent.TButton",
+                   command=self.full_vpn_dialog).pack(side="left")
+        ttk.Button(controls, text=tr("Настройка маршрутизации"), command=self.routing_setup).pack(side="left", padx=6)
+        ttk.Button(controls, text=tr("Резервные копии…"), command=self.router_backups).pack(side="left")
+
+        def tab_changed(_event):
+            self.overview_shown = notebook.select() == str(tab)
+            if self.overview_shown and self.window_visible():
+                self.refresh_overview()
+            else:
+                self.cancel_overview_timer()
+
+        notebook.bind("<<NotebookTabChanged>>", tab_changed, add=True)
+
+    def window_visible(self):
+        return self.root.state() == "normal" or self.root.state() == "zoomed"
+
+    def on_page_changed(self, _event=None):
+        page = self.page_widgets.select()
+        if not page:
+            return
+        self.page_title.configure(text=self.page_widgets.tab(page, "text"))
+        self.stats_visible = page == self.stats_tab
+        if self.stats_visible and self.stats_auto_var.get() and self.window_visible() and self.ssh:
+            self.schedule_stats(0)
+        else:
+            self.cancel_stats_timer()
+        if page == self.files_tab and self.ssh and not self.files_loaded:
+            self.files_loaded = True
+            self.load_router_directory()
+
+    def on_window_map(self, event):
+        if event.widget is self.root:
+            self.on_page_changed()
+            if self.overview_shown:
+                self.refresh_overview()
+
+    def on_window_unmap(self, event):
+        if event.widget is self.root:
+            self.cancel_stats_timer()
+            self.cancel_overview_timer()
+
+    def cancel_overview_timer(self):
+        if self.overview_after is not None:
+            self.root.after_cancel(self.overview_after)
+            self.overview_after = None
+
+    def reset_overview(self):
+        self.cancel_overview_timer()
+        self.overview_request += 1
+        self.overview_busy = False
+        self.overview_route = None
+        self.overview_probe.state(["disabled"])
+        for value in self.overview_fields.values():
+            value.set("—")
+        self.overview_hint.set(tr("Проверка отправит запросы Cloudflare. Результат относится к этому ПК и контрольным адресам."))
+
+    def refresh_overview(self, probe=False):
+        self.cancel_overview_timer()
+        if self.overview_busy or self.connecting:
+            return
+        try:
+            ssh = self.require_connection()
+        except RuntimeError:
+            self.reset_overview()
+            if self.ssh is not None:
+                self.status_var.set(tr("Не подключено"))
+                self.status_badge.configure(bg="#E2E9F3", fg="#344C68")
+            return
+        self.overview_busy = True
+        self.overview_probe.state(["disabled"])
+        request = self.overview_request
+
+        if probe:
+            for field in ("ipv4", "ipv6", "dns"):
+                self.overview_fields[field].set("—")
+            self.overview_hint.set(tr("Проверяю подключение…"))
+
+        def worker():
+            try:
+                state = connection_status.read_router_state(ssh)
+            except Exception:
+                state = None
+            checks = None
+            if probe and state is not None:
+                checks = connection_status.check_internet(ssh.host)
+            self.root.after(0, self.finish_overview, request, state, checks, probe)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def finish_overview(self, request, state, checks, probe):
+        if request != self.overview_request:
+            return
+        self.overview_busy = False
+        self.overview_probe.state(["!disabled"] if state is not None else ["disabled"])
+        fields = self.overview_fields
+        if state is None:
+            for value in fields.values():
+                value.set("—")
+            fields["mode"].set(tr("Не удалось прочитать состояние роутера."))
+            self.overview_route = None
+            self.overview_hint.set(tr("Проверка не завершилась. Переподключись к роутеру."))
+        else:
+            route = (state.mode, state.tunnel, state.exit_ip, state.engine, state.selective, state.doh)
+            if route != self.overview_route and not probe:
+                for field in ("ipv4", "ipv6", "dns"):
+                    fields[field].set("—")
+                self.overview_hint.set(tr("Проверка отправит запросы Cloudflare. Результат относится к этому ПК и контрольным адресам."))
+            self.overview_route = route
+            modes = {
+                "pending": "Полный VPN ждёт подтверждения",
+                "active": "Полный VPN включён",
+                "degraded": "Полный VPN: часть правил недоступна. Проверь режим или верни прежнюю маршрутизацию.",
+                "incomplete": "Полный VPN: включение не завершилось",
+            }
+            if state.mode == "off":
+                mode = tr("Выборочная маршрутизация" if state.selective else "Полный VPN выключен")
+            else:
+                mode = tr(modes.get(state.mode, "Состояние полного VPN неизвестно."))
+            fields["mode"].set(mode)
+            engines = {"wireguard": "WireGuard", "hysteria": "Hysteria 2", "xray": "Xray"}
+            if state.mode in ("active", "pending"):
+                fields["proxy"].set(engines.get(state.tunnel, "—"))
+                fields["dns_mode"].set(tr("DNS клиентов направляется в туннель"))
+            else:
+                engine = engines.get(state.engine)
+                fields["proxy"].set(f"{engine} · " + tr("порт отвечает" if state.proxy_listening else "порт не слушает")
+                                    if engine else "—")
+                if state.mode == "off":
+                    fields["dns_mode"].set(tr("Настроен DNS over HTTPS" if state.doh else "DNS over HTTPS не подтверждён"))
+                else:
+                    fields["dns_mode"].set("—")
+
+            if checks is not None:
+                ipv4, ipv6, dns_ok = checks.ipv4, checks.ipv6, checks.dns
+                fields["ipv4"].set(ipv4 or tr("Нет ответа от контрольного адреса"))
+                fields["ipv6"].set(ipv6 or tr("Нет ответа от контрольного адреса"))
+                fields["dns"].set(tr("Flint 2 вернул DNS-ответ" if dns_ok else "Flint 2 не вернул DNS-ответ"))
+                if state.mode in ("active", "pending"):
+                    if ipv4 is None:
+                        hint = tr("Контрольный запрос не прошёл. Если туннель недоступен, прямой выход клиентов заблокирован.")
+                    elif not state.exit_ip or ipv4 != state.exit_ip or ipv6:
+                        hint = tr("Выход через туннель не подтверждён. Проверь маршрут и IPv6.")
+                    else:
+                        hint = tr("IPv4 совпал с адресом туннеля при включении. Успешный DNS-ответ не подтверждает путь запроса.")
+                else:
+                    hint = tr("Показан IP контрольного запроса. Для других сайтов маршрут может отличаться.")
+                stamp = datetime.now().strftime("%H:%M:%S")
+                self.overview_hint.set(tr("Последняя проверка: {0}", stamp) + "\n" + hint)
+
+        if self.overview_shown and self.window_visible():
+            self.overview_after = self.root.after(8000, self.refresh_overview)
+
+    def _build_event_history(self, notebook):
+        tab = ttk.Frame(notebook, padding=12)
+        notebook.add(tab, text=tr("Журнал событий"))
+        self.event_view = ttk.Treeview(tab, columns=("time", "event"), show="headings", selectmode="browse")
+        self.event_view.heading("time", text=tr("Время"))
+        self.event_view.heading("event", text=tr("Событие"))
+        self.event_view.column("time", width=160, stretch=False)
+        self.event_view.column("event", width=625, minwidth=625, stretch=True)
+        scroll = ttk.Scrollbar(tab, orient="vertical", command=self.event_view.yview)
+        scroll.pack(side="right", fill="y")
+        horizontal = ttk.Scrollbar(tab, orient="horizontal", command=self.event_view.xview)
+        horizontal.pack(side="bottom", fill="x")
+        self.event_view.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal.set)
+        self.event_view.pack(fill="both", expand=True)
+        self.event_notice = tk.StringVar()
+        ttk.Label(tab, textvariable=self.event_notice, wraplength=680).pack(anchor="w", pady=6)
+        self.refresh_events()
+
+    def refresh_events(self):
+        for row in self.event_view.get_children():
+            self.event_view.delete(row)
+        for stamp, message in self.event_history.rows():
+            self.event_view.insert("", "end", values=(stamp, message))
+        if not self.event_history.saved:
+            notice = "Локальный журнал недоступен. Новые события могут не сохраниться."
+        elif not self.event_history.items:
+            notice = "Событий пока нет."
+        else:
+            notice = "Последние 300 событий. Ссылки, имена профилей, пароли и ключи не записываются."
+        self.event_notice.set(tr(notice))
+
+    def record_event(self, code, event_id=None):
+        if self.event_history.add(code, event_id):
+            self.refresh_events()
 
     def log(self, text: str) -> None:
         self.output.configure(state="normal")
         self.output.insert("end", text.rstrip() + "\n")
+        # Keep the transient output bounded even when the app runs for days.
+        rows = int(self.output.index("end-1c").split(".")[0])
+        if rows > 600:
+            self.output.delete("1.0", f"{rows - 499}.0")
         self.output.see("end")
         self.output.configure(state="disabled")
 
@@ -1498,6 +1827,231 @@ class ManagerApp:
         self.proxy_status_var.set(tr("{0} перезапущен. Проверяю состояние…", engine))
         self.check_proxy_status()
 
+    def full_vpn_dialog(self):
+        title = tr("Полный VPN для Flint 2")
+        try:
+            ssh = self.require_connection()
+        except Exception as exc:
+            messagebox.showinfo(title, str(exc), parent=self.root)
+            return
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, wraplength=560, justify="left", text=tr(
+            "Для основной, гостевой и IoT-сетей. Импортируй WireGuard .conf или используй сервер, выбранный во вкладке «Серверы». "
+            "IPv4 и DNS идут через туннель, внешний IPv6 блокируется. Режим действует до отката или перезагрузки роутера."
+        )).pack(anchor="w")
+        status = tk.StringVar()
+        ttk.Label(frame, textvariable=status, wraplength=560, justify="left").pack(anchor="w", pady=10)
+        actions = ttk.Frame(frame)
+        actions.pack(fill="x")
+        ttk.Label(frame, wraplength=560, justify="left", text=tr(
+            "Hysteria 2 и Xray передают TCP и UDP, если их поддерживает сервер. Для остальных протоколов IP используй WireGuard."
+        )).pack(anchor="w", pady=(8, 0))
+        states = {
+            "off": tr("Полный VPN выключен."),
+            "pending": tr("Полный VPN ждёт подтверждения. Без подтверждения роутер сам вернёт прежний режим."),
+            "active": tr("Полный VPN включён. При обрыве VPN прямой выход клиентов заблокирован."),
+            "degraded": tr("Часть правил полного VPN недоступна. Сделай откат и включи режим заново."),
+            "incomplete": tr("Включение не завершилось. Сделай откат."),
+        }
+
+        timer_text = tk.StringVar()
+        ttk.Label(frame, textvariable=timer_text).pack(anchor="w", pady=(6, 0))
+        result_text = tk.StringVar()
+        ttk.Label(frame, textvariable=result_text, wraplength=560, justify="left").pack(anchor="w")
+        confirm_button = ttk.Button(frame, text=tr("Оставить VPN включённым"))
+        timer_job = None
+
+        def update_timer(deadline):
+            nonlocal timer_job
+            timer_job = None
+            left = max(0, int(deadline - time.monotonic() + 0.999))
+            if left:
+                timer_text.set(tr("До автоотката: {0} сек.", left))
+                timer_job = dialog.after(250, update_timer, deadline)
+            else:
+                timer_text.set(tr("Время вышло. Проверяю автоматический откат…"))
+                timer_job = dialog.after(1000, run, "status")
+
+        def clear_timer():
+            nonlocal timer_job
+            if timer_job is not None:
+                dialog.after_cancel(timer_job)
+                timer_job = None
+            timer_text.set("")
+
+        def close_dialog():
+            clear_timer()
+            dialog.destroy()
+
+        def run(action, token=None):
+            profile = None
+            if action in ("wireguard", "server"):
+                if self.auto_cancel is not None or self.ping_running:
+                    messagebox.showinfo(title, tr("Сначала останови автовыбор или дождись окончания замера."), parent=dialog)
+                    return
+                if self.pinned is not None:
+                    messagebox.showinfo(title, tr("Сначала отключи прежний постоянный сервер."), parent=dialog)
+                    return
+                try:
+                    if action == "wireguard":
+                        filename = filedialog.askopenfilename(parent=dialog, filetypes=[("WireGuard", "*.conf")])
+                        if not filename:
+                            return
+                        profile = full_vpn.read_profile(filename)
+                        server_name = "WireGuard"
+                    else:
+                        server = self.selected_profile()
+                        profile = full_vpn.profile_from_server(server)
+                        server_name = server["name"]
+                except (OSError, ValueError, RuntimeError) as exc:
+                    messagebox.showerror(title, str(exc), parent=dialog)
+                    return
+                if not messagebox.askyesno(title, tr(
+                    "Включить полный VPN для всех локальных сетей через {0}? "
+                    "Если не подтвердить подключение в течение 90 секунд, роутер вернёт прежнюю маршрутизацию.", server_name
+                ), parent=dialog):
+                    return
+
+            clear_timer()
+            for button in buttons.values():
+                button.state(["disabled"])
+            confirm_button.pack_forget()
+            dialog.protocol("WM_DELETE_WINDOW", lambda: None)
+            status.set(tr("Идёт операция. Дождись завершения…"))
+            already_seen = set(self.vpn_expiry_seen)
+
+            def worker():
+                activation = token
+                deadline = None
+                baseline = None
+                checks = None
+                router = None
+                verdict = None
+                error = ""
+                pending_checks = False
+                events = []
+                try:
+                    if profile is not None:
+                        previous = connection_status.read_router_state(ssh)
+                        previous_checks = connection_status.check_internet(ssh.host)
+                        baseline = {
+                            "route": connection_status.route_signature(previous),
+                            "checks": previous_checks.availability(),
+                        }
+                        activation, _ = full_vpn.start(ssh, profile, baseline)
+                        events.append(("vpn_pending", activation))
+                    elif action == "confirm":
+                        full_vpn.confirm(ssh, token)
+                        events.append(("vpn_enabled", token))
+                    elif action in ("rollback", "rollback_checks"):
+                        events.append(("rollback_manual" if action == "rollback" else "rollback_checks", token))
+                        baseline = full_vpn.saved_baseline(ssh)
+                        full_vpn.rollback(ssh)
+                    router = connection_status.read_router_state(ssh)
+                    remaining, router_token, expired = full_vpn.timers(ssh)
+                    if expired != "-" and expired not in already_seen and router.mode == "off":
+                        events.append(("rollback_timeout", expired))
+                        baseline = full_vpn.saved_baseline(ssh, expired=True)
+                        activation = expired
+                        verdict = "rollback"
+                    if router.mode == "pending":
+                        deadline = time.monotonic() + remaining if remaining and remaining > 0 else None
+                        activation = router_token
+                        pending_checks = True
+                    elif action in ("rollback", "rollback_checks"):
+                        verdict = "rollback"
+                    if (router.mode in ("active", "pending") and action != "confirm") or verdict == "rollback":
+                        checks = connection_status.check_internet(ssh.host)
+                    if verdict == "rollback":
+                        if not full_vpn.rules_removed(ssh):
+                            verdict = "rollback_failed"
+                        elif (baseline and connection_status.route_signature(router) == baseline["route"]
+                              and all(not before or after for before, after in zip(baseline["checks"], checks.availability()))
+                              and any(baseline["checks"])):
+                            verdict = "rollback_ok"
+                        else:
+                            verdict = "rollback_partial"
+                        events.append((verdict, None))
+                except Exception as exc:
+                    error = str(exc)
+                    if profile is not None or action == "confirm":
+                        events.append(("vpn_failed", activation))
+                    elif action in ("rollback", "rollback_checks") or verdict == "rollback":
+                        events.append(("rollback_failed", None))
+                    try:
+                        router = connection_status.read_router_state(ssh)
+                    except Exception:
+                        router = None
+                self.root.after(0, finish, router, activation, deadline, checks, pending_checks, events, error)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def finish(router, token, deadline, checks, pending_checks, events, error):
+            for code, event_id in events:
+                if code == "rollback_timeout":
+                    self.vpn_expiry_seen.add(event_id)
+                    if self.event_history.contains(code, event_id):
+                        continue
+                self.record_event(code, event_id)
+            mode = router.mode if router else None
+            state = states.get(mode, tr("Состояние полного VPN неизвестно."))
+            status.set(f"{state}\n{error}" if error else state)
+            results = []
+            rollback_result = next((code for code, _ in reversed(events)
+                                    if code in ("rollback_ok", "rollback_partial", "rollback_failed")), None)
+            if rollback_result:
+                results.append(tr(EVENT_MESSAGES[rollback_result]))
+            if checks:
+                equal = bool(router and router.exit_ip and checks.ipv4 == router.exit_ip)
+                if mode in ("pending", "active"):
+                    v4 = tr("совпал с IP туннеля") if equal else tr("туннель не подтверждён")
+                    v6 = tr("обнаружен выход IPv6") if checks.ipv6 else tr("ответа нет")
+                else:
+                    v4 = tr("доступен") if checks.ipv4 else tr("ответа нет")
+                    v6 = tr("доступен") if checks.ipv6 else tr("ответа нет")
+                results.append(tr("IPv4: {0}   ·   IPv6: {1}   ·   DNS: {2}",
+                                  v4, v6, tr("есть ответ" if checks.dns else "ответа нет")))
+                if mode in ("pending", "active"):
+                    results.append(tr("DNS проверен запросом к Flint 2. Отсутствие ответа IPv6 относится к контрольному адресу."))
+                if pending_checks and deadline and deadline > time.monotonic():
+                    if equal and not checks.ipv6 and checks.dns:
+                        confirm_button.configure(command=lambda: run("confirm", token))
+                        confirm_button.pack(anchor="w", pady=5)
+                    else:
+                        run("rollback_checks", token)
+                        result_text.set("\n".join(results + [tr("Проверка VPN не пройдена. Возвращаю прежний режим…")]))
+                        return
+            if results:
+                result_text.set("\n".join(results))
+            for key, button in buttons.items():
+                enabled = key == "status" or (mode == "off" if key != "rollback" else mode != "off")
+                button.state(["!disabled" if enabled else "disabled"])
+            if mode == "pending":
+                if deadline and deadline > time.monotonic():
+                    update_timer(deadline)
+                else:
+                    timer_text.set(tr("Роутер ещё не подтвердил завершение отката. Нажми «Проверить»."))
+            dialog.protocol("WM_DELETE_WINDOW", close_dialog)
+            if mode != dialog.previous_mode:
+                self.reset_overview()
+                if self.overview_shown:
+                    self.refresh_overview()
+            dialog.previous_mode = mode
+
+        buttons = {}
+        for label, action in (("Проверить", "status"), ("Из файла WireGuard…", "wireguard"),
+                              ("Через выбранный сервер", "server"), ("Вернуть прежний режим", "rollback")):
+            button = ttk.Button(actions, text=tr(label), command=lambda a=action: run(a))
+            button.pack(side="left", padx=(0, 5))
+            buttons[action] = button
+        dialog.previous_mode = None
+        run("status")
+
     def router_backups(self):
         try:
             ssh = self.require_connection()
@@ -1615,43 +2169,110 @@ class ManagerApp:
         self.check_proxy_status()
 
     def connect_router(self) -> None:
+        if self.connecting:
+            return
         if self.ping_running:
             messagebox.showinfo(tr("Идёт замер"), tr("Дождись завершения проверки серверов, затем переподключайся."))
             return
+        host, user = self.host_var.get().strip(), self.user_var.get().strip()
+        password, remember = self.password_var.get(), self.remember_password_var.get()
+        self.connecting = True
+        self.connect_button.state(["disabled"])
+        self.reset_overview()
+        self.cancel_stats_timer()
+        self.folder_request += 1
         self.status_var.set(tr("Подключаюсь…"))
-        self.root.update_idletasks()
-        try:
-            if self.ssh:
-                self.ssh.close()
-            password = self.password_var.get()
-            self.auto_current = None
-            self.stop_pinned()
-            self.ssh = RouterSSH(self.host_var.get().strip(), self.user_var.get().strip(), password)
-            if self.remember_password_var.get():
+        self.status_badge.configure(bg="#E5EDFF", fg="#224A9B")
+        old_ssh, self.ssh = self.ssh, None
+        self.auto_current = None
+        self.auto_profile = None
+        self.stop_pinned()
+
+        def trust(title, text):
+            ready = threading.Event()
+            answer = False
+
+            def ask():
+                nonlocal answer
                 try:
-                    RouterPasswordVault.save(password)
-                    self.log(tr("Пароль сохранён в зашифрованном хранилище Windows."))
-                except Exception as exc:
-                    self.log(tr("Не удалось сохранить пароль: {0}", exc))
-                    messagebox.showwarning(tr("Пароль не сохранён"), tr("Подключение работает, но сохранить пароль не удалось:\n{0}", exc))
+                    if not self.closing.is_set():
+                        self.restore_window()
+                        answer = messagebox.askyesno(title, text, parent=self.root)
+                finally:
+                    ready.set()
+
+            self.root.after(0, ask)
+            while not ready.wait(0.2):
+                if self.closing.is_set():
+                    return False
+            return answer
+
+        def worker():
+            ssh = None
+            try:
+                if old_ssh:
+                    old_ssh.close()
+                ssh = RouterSSH(host, user, password, trust_prompt=trust)
+                _, engine, _ = ssh.run("if [ -f /opt/proxy-rules/current_engine ]; then cat /opt/proxy-rules/current_engine; fi")
+                _, dnsmasq, _ = ssh.run("if [ -f /etc/dnsmasq.conf ]; then cat /etc/dnsmasq.conf; fi")
+                error = None
+                if remember and not self.closing.is_set():
+                    try:
+                        RouterPasswordVault.save(password)
+                    except (OSError, RuntimeError) as exc:
+                        error = str(exc)
+                if self.closing.is_set():
+                    ssh.close()
+                else:
+                    self.root.after(0, finish, ssh, engine.strip(), domains_from_dnsmasq(dnsmasq), None, error)
+            except Exception as exc:
+                if ssh:
+                    ssh.close()
+                if not self.closing.is_set():
+                    try:
+                        self.root.after(0, finish, None, "", [], str(exc), None)
+                    except (RuntimeError, tk.TclError):
+                        pass
+
+        def finish(ssh, engine, domains, error, save_error):
+            self.connecting = False
+            self.connect_button.state(["!disabled"])
+            if error is not None:
+                self.status_var.set(tr("Ошибка подключения"))
+                self.status_badge.configure(bg="#F9E2E1", fg="#982D2B")
+                self.log(error)
+                messagebox.showerror(tr("Ошибка подключения"), error, parent=self.root)
+                return
+            self.ssh = ssh
             self.password_var.set("")
-            engine = self.ssh.run("if [ -f /opt/proxy-rules/current_engine ]; then cat /opt/proxy-rules/current_engine; fi")[1].strip()
             self.engine_var.set(tr("Основной прокси: {0}", engine or tr("не определён")))
-            dnsmasq = self.ssh.run("if [ -f /etc/dnsmasq.conf ]; then cat /etc/dnsmasq.conf; fi")[1]
-            self.domains = domains_from_dnsmasq(dnsmasq)
+            self.domains = domains
             self.refresh_domains()
-            self.status_var.set(tr("Подключено к {0}", self.host_var.get().strip()))
+            self.status_var.set(tr("Подключено к {0}", host))
+            self.status_badge.configure(bg="#DDF5E9", fg="#146445")
             self.log(tr("Подключение установлено; домены загружены с роутера.") if engine else
                      tr("SSH подключён. Открой «Настройка маршрутизации» для установки компонентов."))
+            if save_error:
+                self.log(tr("Не удалось сохранить пароль: {0}", save_error))
+                messagebox.showwarning(tr("Пароль не сохранён"),
+                                       tr("Подключение работает, но сохранить пароль не удалось:\n{0}", save_error),
+                                       parent=self.root)
+            self.files_loaded = False
+            self.router_directory_entries = []
+            children = self.router_file_list.get_children()
+            if children:
+                self.router_file_list.delete(*children)
+            self.open_file_path = None
+            self.open_file_mode = None
+            self.file_editor.delete("1.0", "end")
+            self.open_file_status_var.set(tr("Дважды щёлкни по текстовому файлу, чтобы открыть его"))
             self.stats_previous = None
             self.stats_previous_time = None
-            self.refresh_stats()
-            self.check_proxy_status()
-            self.load_router_directory()
-        except Exception as exc:
-            self.status_var.set(tr("Ошибка подключения"))
-            self.log(str(exc))
-            messagebox.showerror(tr("Ошибка подключения"), str(exc))
+            self.on_page_changed()
+            if self.overview_shown and self.window_visible():
+                self.refresh_overview()
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def remember_password_changed(self) -> None:
         if self.remember_password_var.get():
@@ -1669,22 +2290,21 @@ class ManagerApp:
             self.log(tr("Не удалось удалить сохранённый пароль: {0}", exc))
             messagebox.showerror(tr("Не удалось удалить пароль"), str(exc))
 
-    def toggle_stats_auto(self) -> None:
-        if self.stats_auto_var.get():
-            self.schedule_stats(0)
-        elif self.stats_after_id is not None:
-            self.root.after_cancel(self.stats_after_id)
-            self.stats_after_id = None
-
-    def schedule_stats(self, delay_ms: int = 5000) -> None:
+    def cancel_stats_timer(self):
         if self.stats_after_id is not None:
             self.root.after_cancel(self.stats_after_id)
             self.stats_after_id = None
-        if self.stats_auto_var.get():
+
+    def toggle_stats_auto(self) -> None:
+        self.schedule_stats(0)
+
+    def schedule_stats(self, delay_ms: int = 5000) -> None:
+        self.cancel_stats_timer()
+        if self.stats_auto_var.get() and self.stats_visible and self.window_visible():
             self.stats_after_id = self.root.after(delay_ms, self.refresh_stats)
 
     def refresh_stats(self) -> None:
-        self.stats_after_id = None
+        self.cancel_stats_timer()
         if self.stats_running:
             return
         try:
@@ -1704,15 +2324,22 @@ class ManagerApp:
             "printf '__NET__\\n'; cat /proc/net/dev"
         )
 
+        def finish_for_router(snapshot, error):
+            if ssh is self.ssh:
+                self.finish_stats(snapshot, error)
+            else:
+                self.stats_running = False
+                self.schedule_stats()
+
         def read_stats():
             try:
                 status, out, err = ssh.run(command, timeout=12)
                 if status:
                     raise RuntimeError((err or out).strip() or tr("Роутер не вернул статистику."))
                 snapshot = parse_router_stats(out)
-                self.root.after(0, lambda: self.finish_stats(snapshot, None))
+                self.root.after(0, finish_for_router, snapshot, None)
             except Exception as exc:
-                self.root.after(0, lambda error=str(exc): self.finish_stats(None, error))
+                self.root.after(0, finish_for_router, None, str(exc))
 
         threading.Thread(target=read_stats, daemon=True).start()
 
@@ -2013,16 +2640,27 @@ class ManagerApp:
         except Exception as exc:
             messagebox.showerror(tr("Автовыбор"), str(exc))
             return
+        quality = quality_selection.QualitySelection() if self.auto_mode.get() == "quality" else None
         cancel = self.auto_cancel = threading.Event()
         self.ping_running = True
         self.auto_button.configure(text=tr("Остановить автовыбор"))
+        for button in self.auto_mode_buttons:
+            button.state(["disabled"])
+
+        def switch(key, profile, event):
+            self.switch_general(ssh, profile)
+            self.root.after(0, self.record_event, event)
+            self.auto_current = key
+            self.auto_profile = profile
+            engine = "hysteria" if profile.get("protocol") == "hysteria2" else "xray"
+            self.root.after(0, self.engine_var.set, tr("Основной прокси: {0}", engine))
 
         def run():
             try:
                 while not cancel.is_set():
                     profiles = {self.profile_key(p): p for sub in list(self.subscriptions)
                                 for p in sub.get("profiles", [])}
-                    best = None
+                    delays = {}
                     for index, (key, profile) in enumerate(profiles.items(), 1):
                         if cancel.is_set():
                             return
@@ -2031,23 +2669,27 @@ class ManagerApp:
                             delay = ssh.measure_proxy_latency(profile)
                         except Exception:
                             continue
-                        if best is None or delay < best[0]:
-                            best = delay, key, profile
+                        delays[key] = delay
                     if cancel.is_set():
                         return
-                    result = tr("Нет доступных серверов.")
-                    if best:
-                        delay, key, profile = best
+                    if quality is not None:
+                        result = self.quality_round(ssh, profiles, delays, quality, cancel, switch)
+                    elif delays:
+                        key = min(delays, key=delays.get)
+                        profile = profiles[key]
                         if key != self.auto_current:
-                            self.switch_general(ssh, profile)
-                            self.auto_current = key
-                            engine = "hysteria" if profile.get("protocol") == "hysteria2" else "xray"
-                            self.root.after(0, self.engine_var.set, tr("Основной прокси: {0}", engine))
-                        result = tr("{0} — {1} мс.", profile['name'], format(delay, ".0f"))
+                            switch(key, profile, "proxy_auto")
+                        result = tr("{0} — {1} мс.", profile["name"], format(delays[key], ".0f"))
+                    else:
+                        result = tr("Нет доступных серверов.")
+                    if cancel.is_set():
+                        return
                     self.root.after(0, self.auto_status.set, tr("{0} Следующий замер через {1} мин.", result, interval))
                     cancel.wait(interval * 60)
             except Exception as exc:
-                self.root.after(0, self.log, tr("Автовыбор остановлен: {0}", exc))
+                reason = tr("Не удалось продолжить замеры или переключить сервер.") if quality else str(exc)
+                self.root.after(0, self.log, tr("Автовыбор остановлен: {0}", reason))
+                self.root.after(0, self.record_event, "proxy_failed")
             finally:
                 self.root.after(0, finished)
 
@@ -2055,30 +2697,178 @@ class ManagerApp:
             self.auto_cancel = None
             self.ping_running = False
             self.auto_button.configure(text=tr("Запустить автовыбор"))
+            for button in self.auto_mode_buttons:
+                button.state(["!disabled"])
             self.auto_status.set(tr("Автовыбор остановлен."))
 
         threading.Thread(target=run, daemon=True).start()
 
+    def quality_round(self, ssh, profiles, delays, quality, cancel, switch):
+        current = self.auto_current
+        # A manually selected server may not belong to a saved subscription.
+        # The quality loop can measure it when its profile is still loaded.
+        if current is not None and current not in profiles:
+            profile = self.auto_profile
+            if profile is not None:
+                profiles[current] = profile
+        candidates = quality.shortlist(delays, current if current in profiles else None)
+        samples = {}
+        for index, key in enumerate(candidates, 1):
+            if cancel.is_set():
+                return ""
+            self.root.after(0, self.auto_status.set, tr("Проверяю загрузку {0}/{1}…", index, len(candidates)))
+            try:
+                samples[key] = quality_selection.measure(ssh, profiles[key])
+            except (OSError, TimeoutError, ValueError, RuntimeError, paramiko.SSHException):
+                samples[key] = None
+        if cancel.is_set():
+            return ""
+        challenger = quality.choose(current, samples)
+        if challenger is None:
+            if current in profiles and samples.get(current) is not None:
+                name = profiles[current]["name"]
+                return self.quality_summary(quality, current, name)
+            return tr("Замер качества не удался. Текущий сервер сохранён.")
+        name = profiles[challenger]["name"]
+        summary = self.quality_summary(quality, challenger, name)
+        if quality.rounds < quality_selection.REQUIRED_ROUNDS:
+            return tr("{0} Жду повторного замера ({1}/{2}).",
+                      summary, quality.rounds, quality_selection.REQUIRED_ROUNDS)
+        event = "proxy_quality_recovery" if current in samples and samples[current] is None else "proxy_quality"
+        switch(challenger, profiles[challenger], event)
+        return tr("Переключено по качеству: {0}", summary)
+
+    @staticmethod
+    def quality_summary(quality, key, name):
+        speed, latency, failures, count, _ = quality.metrics(key)
+        return tr("{0}: {1:.1f} Мбит/с, {2:.0f} мс, сбоев {3}/{4}.", name, speed, latency, failures, count)
+
     def start_pinned(self):
-        from pinned_proxy import PinnedProxy
         try:
+            from pinned_proxy import PinnedProxy
+
             ssh = self.require_connection()
             profile = self.selected_profile()
             if self.pinned:
-                raise ValueError(tr("Сначала отключи прежний постоянный сервер."))
+                if self.pinned.is_active():
+                    raise ValueError(tr("Сначала отключи прежний постоянный сервер."))
+                self.stop_pinned()
             self.pinned = PinnedProxy(ssh.transport, profile)
-            self.fixed_label.set(tr("{0} · SOCKS5 для выбранных приложений: 127.0.0.1:19882", profile['name']))
+            self.fixed_label.set(tr("{0} · SOCKS5 для выбранных приложений: 127.0.0.1:19882", profile["name"]))
+            self.pinned_speed_button.state(["!disabled"])
+            self.pinned_watch = self.root.after(1500, self.watch_pinned)
         except Exception as exc:
             messagebox.showerror(tr("Постоянный сервер"), str(exc))
 
+    def watch_pinned(self):
+        self.pinned_watch = None
+        if not self.pinned:
+            return
+        if self.pinned.is_active():
+            self.pinned_watch = self.root.after(1500, self.watch_pinned)
+        else:
+            self.stop_pinned()
+            self.fixed_label.set(tr("Связь с постоянным сервером потеряна. Закрепи сервер снова."))
+
     def stop_pinned(self):
+        if self.pinned_watch is not None:
+            self.root.after_cancel(self.pinned_watch)
+            self.pinned_watch = None
         if self.pinned:
             self.pinned.close()
             self.pinned = None
             self.fixed_label.set(tr("Постоянный сервер отключён."))
+            self.pinned_speed_button.state(["disabled"])
+            self.pinned_speed_result.set("")
+
+    def check_pinned_speed(self):
+        from pinned_proxy import measure_pc_download, measure_router_download
+
+        proxy = self.pinned
+        if proxy is None or not proxy.is_active():
+            if proxy is not None:
+                self.stop_pinned()
+                self.fixed_label.set(tr("Связь с постоянным сервером потеряна. Закрепи сервер снова."))
+            return
+        ssh = self.require_connection()
+        self.pinned_speed_button.state(["disabled"])
+        self.pinned_speed_result.set(tr("Скачиваю тестовые данные по очереди с ПК и Flint 2…"))
+
+        def worker():
+            results = []
+            for label, probe in ((tr("С ПК через SSH"), measure_pc_download),
+                                 (tr("С Flint 2 без пересылки через SSH"), lambda: measure_router_download(ssh))):
+                if not proxy.is_active():
+                    break
+                try:
+                    speed, first_byte, partial = probe()
+                    sample = tr("{0:.1f} Мбит/с, первый байт через {1:.0f} мс", speed, first_byte)
+                    if partial:
+                        sample += tr(" (неполная загрузка)")
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                    sample = str(exc)
+                results.append(f"{label}: {sample}")
+            self.root.after(0, finish, "\n".join(results))
+
+        def finish(report):
+            if self.pinned is proxy and proxy.is_active():
+                self.pinned_speed_result.set(report)
+                self.pinned_speed_button.state(["!disabled"])
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def export_guest_tunnel(self):
+        title = tr("Туннель для виртуальной машины")
+        try:
+            profile = self.selected_profile()
+        except RuntimeError as exc:
+            messagebox.showinfo(title, str(exc), parent=self.root)
+            return
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=tr("Выбранный сервер: {0}", profile["name"]), wraplength=480).pack(anchor="w")
+        ttk.Label(frame, text=tr("Конфиг содержит пароль сервера. Храни его внутри своей виртуальной машины."),
+                  wraplength=480).pack(anchor="w", pady=6)
+        is_hysteria = profile["protocol"] == "hysteria2"
+        ttk.Label(frame, text=tr("Гостевая система")).pack(anchor="w")
+        guest = ttk.Combobox(frame, values=("Windows", "Linux (systemd-resolved)"), state="readonly", width=26)
+        guest.current(0)
+        guest.pack(anchor="w", pady=4)
+        server_ip = tk.StringVar()
+        if is_hysteria:
+            ttk.Label(frame, text=tr("IP сервера Hysteria 2 (если указан домен)")).pack(anchor="w", pady=(6, 0))
+            ttk.Entry(frame, textvariable=server_ip, width=35).pack(anchor="w", pady=4)
+        result = tk.StringVar()
+        ttk.Label(frame, textvariable=result, wraplength=480, justify="left").pack(anchor="w", pady=6)
+
+        def export():
+            try:
+                config = build_guest_config(profile, ("windows", "linux")[guest.current()], server_ip.get())
+                filename = filedialog.asksaveasfilename(
+                    parent=dialog, defaultextension=".json",
+                    initialfile="flint-guest-hysteria.json" if is_hysteria else "flint-guest-xray.json",
+                    filetypes=[("JSON", "*.json")])
+                if not filename:
+                    return
+                with open(filename, "w", encoding="utf-8") as file:
+                    json.dump(config, file, ensure_ascii=False, indent=2)
+                    file.write("\n")
+            except (OSError, ValueError, KeyError) as exc:
+                messagebox.showerror(title, str(exc), parent=dialog)
+                return
+            command = ("hysteria client -c " if is_hysteria else "xray run -c ") + json.dumps(os.path.basename(filename), ensure_ascii=False)
+            result.set(tr("Скопируй файл в виртуальную машину и запусти там от администратора или root: {0}", command)
+                       + ("\n" + tr("Для Hysteria 2 укажи в гостевой системе публичный DNS, например 1.1.1.1.") if is_hysteria else ""))
+
+        ttk.Button(frame, text=tr("Сохранить"), command=export).pack(anchor="w")
 
     def open_pinned_browser(self):
-        if not self.pinned:
+        if not self.pinned or not self.pinned.is_active():
             messagebox.showinfo(tr("Постоянный сервер"), tr("Сначала закрепи сервер."))
             return
         path = filedialog.askopenfilename(title=tr("Выбери chrome.exe или msedge.exe"),
@@ -2176,8 +2966,10 @@ class ManagerApp:
             if status:
                 raise RuntimeError((err or out).strip() or tr("Роутер не применил профиль Discord."))
             self.log(tr("Discord Voice обновлён: {0}", profile['name']))
+            self.record_event("proxy_discord")
             messagebox.showinfo(tr("Готово"), tr("Профиль Discord Voice применён. Остальной трафик не затронут."))
         except Exception as exc:
+            self.record_event("proxy_failed")
             self.log(str(exc))
             messagebox.showerror(tr("Не удалось применить профиль"), str(exc))
 
@@ -2188,13 +2980,16 @@ class ManagerApp:
             if self.auto_cancel is not None:
                 raise RuntimeError(tr("Сначала останови автовыбор."))
             self.switch_general(ssh, profile)
+            self.record_event("proxy_manual")
             self.auto_current = self.profile_key(profile)
+            self.auto_profile = profile
             self.engine_var.set(tr("Основной прокси: ") + ("hysteria" if profile.get("protocol") == "hysteria2" else "xray"))
             label = self.profile_label(profile).split("]", 1)[0].lstrip("[")
             self.log(tr("Основной прокси переключён на {0}: {1}", label, profile['name']))
             messagebox.showinfo(tr("Готово"), tr("Основной прокси переведён на профиль {0}.", label))
             self.check_proxy_status()
         except Exception as exc:
+            self.record_event("proxy_failed")
             self.log(str(exc))
             messagebox.showerror(tr("Не удалось применить профиль"), str(exc))
 
@@ -2238,22 +3033,25 @@ class ManagerApp:
             messagebox.showinfo(tr("Автовыбор"), tr("Сначала останови автовыбор."))
             return
         self.auto_current = None
+        self.auto_profile = None
         try:
             ssh = self.require_connection()
             status, out, err = ssh.run("/opt/proxy-rules/switch-proxy.sh hysteria", timeout=20)
             if status:
                 raise RuntimeError((err or out).strip() or tr("Не удалось вернуть Hysteria."))
             self.engine_var.set(tr("Основной прокси: hysteria"))
+            self.record_event("proxy_hysteria")
             self.log(tr("Основной прокси возвращён на Hysteria."))
             self.check_proxy_status()
         except Exception as exc:
+            self.record_event("proxy_failed")
             self.log(str(exc))
             messagebox.showerror(tr("Ошибка"), str(exc))
 
     def refresh_domains(self) -> None:
         self.domain_list.delete(0, "end")
         for domain in self.domains:
-            self.domain_list.insert("end", domain)
+            self.domain_list.insert("end", ".jp" if domain == JAPAN_DOMAIN_SUFFIX else domain)
 
     def paste_domains(self, _event=None):
         try:
@@ -2356,6 +3154,14 @@ class ManagerApp:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def add_japan_zone(self) -> None:
+        if JAPAN_DOMAIN_SUFFIX in self.domains:
+            self.domain_feedback.set(tr("Зона .jp уже добавлена."))
+            return
+        self.domains = sorted({*self.domains, JAPAN_DOMAIN_SUFFIX})
+        self.refresh_domains()
+        self.domain_feedback.set(tr("Зона .jp добавлена. Нажми «Применить список к роутеру»."))
+
     def add_youtube_domains(self) -> None:
         youtube_domains = {
             "googlevideo.com",
@@ -2407,15 +3213,15 @@ class ManagerApp:
         self.root.focus_force()
 
     def close(self) -> None:
+        self.closing.set()
+        self.cancel_overview_timer()
         if self.tray:
             self.tray.close()
             self.tray = None
         if self.auto_cancel is not None:
             self.auto_cancel.set()
         self.stop_pinned()
-        if self.stats_after_id is not None:
-            self.root.after_cancel(self.stats_after_id)
-            self.stats_after_id = None
+        self.cancel_stats_timer()
         if self.ssh:
             self.ssh.close()
         self.root.destroy()

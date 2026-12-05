@@ -6,7 +6,7 @@ Happ remains the profile source; this is a companion app, not a plugin inside Ha
 
 ## Setup
 
-The interface supports Russian, English, and Simplified Chinese. To change languages, open the last tab (**Settings**), choose a language, and click **Save**. Exit the app from the Windows notification area and launch it again. This guide uses the English interface labels.
+The interface supports Russian, English, and Simplified Chinese. To change languages, open **Settings** in the sidebar, choose a language, and click **Save**. Exit the app from the Windows notification area and launch it again. This guide uses the English interface labels.
 
 1. Install Python 3.10 or newer for Windows with Tkinter.
 2. Double-click `setup.bat` once to install the SSH library.
@@ -15,9 +15,13 @@ The interface supports Russian, English, and Simplified Chinese. To change langu
 
 The app expects the router's existing Flint 2 setup: Xray at `/usr/bin/xray`, the `xray-discord` service, and proxy scripts under `/opt/proxy-rules`.
 
-The **Statistics** tab reads CPU usage, memory, load averages, uptime, `/overlay` storage, receive/transmit rates for WAN and `br-lan`, and service status including zapret when installed. Auto-refresh runs every five seconds while connected. These are read-only checks and counters.
+The **Statistics** tab reads CPU usage, memory, load averages, uptime, `/overlay` storage, receive/transmit rates for WAN and `br-lan`, and service status including zapret when installed. Auto-refresh runs every five seconds while this page is open and the window is visible. These are read-only checks and counters.
 
 The **Console** tab runs shell commands on the router over the current SSH connection as the connected user. Commands run one at a time and are not persistent interactive sessions, so terminal editors such as `vi` are not available there. Use **Router Files** to browse directories, open UTF-8 text files up to 2 MB, edit them, and save changes over SSH. Saving replaces the file with a temporary copy in the same directory and preserves its permission bits. Binary files, larger files, and paths the SSH user cannot access cannot be edited. The router needs the standard `base64`, `wc`, `ls`, and `readlink` commands.
+
+## Connection overview
+
+The **Connection** page shows the routing mode, the active proxy or tunnel type, and router DNS configuration. The app refreshes this status while the page is open and visible. Connection and router actions are available from the same page. Other tools are in the sidebar, and **Show output** opens the live output panel. Click **Check internet and DNS** to check this PC's public IPv4 and IPv6 with Cloudflare and request a DNS answer from the router. These results apply to the test destinations. DNS reachability alone does not verify how the router forwarded the query.
 
 ## What it changes
 
@@ -26,7 +30,7 @@ The **Console** tab runs shell commands on the router over the current SSH conne
 - **General Hysteria 2 profile:** replaces server/auth/TLS values in `/etc/hysteria/config.yaml`, preserving the router's SOCKS and TProxy listeners. It saves a backup, restarts the existing service, checks that its process started, then switches the general proxy to Hysteria. If startup fails, it restores the previous config and restarts the service.
 - **Proxy status:** the statistics tab reports the active engine and whether Xray, Hysteria 2, redsocks, and Discord listeners are responding. **Restart active proxy** restarts the selected Xray or Hysteria service and refreshes status.
 - **Protocol toggle:** **Apply selected profile** selects the chosen Xray-compatible or Hysteria 2 server. **Switch to the current Hysteria profile** returns to the Hysteria profile currently stored on the router.
-- **Domain list:** updates only `ai_proxy` domain entries in `/etc/dnsmasq.conf`, then validates and restarts dnsmasq. Domains resolve into the existing `ai_proxy` ipset and use the current general proxy engine. Use **Add YouTube domains** to include the main video, API, and image domains, then apply the list. Changing YouTube hosts under `*.googlevideo.com` and `*.youtube.com` are normalized to their stable parent domains.
+- **Domain list:** updates only `ai_proxy` domain entries in `/etc/dnsmasq.conf`, then validates and restarts dnsmasq. Domains resolve into the existing `ai_proxy` ipset and use the current general proxy engine. Use **Add YouTube domains** to include the main video, API, and image domains, then apply the list. Use **Add .jp zone** to add the entire Japanese domain suffix, including .co.jp. Changing YouTube hosts under `*.googlevideo.com` and `*.youtube.com` are normalized to their stable parent domains.
 
 ## Ping and best server
 
@@ -50,3 +54,39 @@ After a factory reset, complete the router's initial setup, set an administrator
 2. Save the official GL.iNet installation image for the **exact firmware version currently running on your GL-MT6000**. The backup contains the router's standard `sysupgrade` settings archive, Flint Proxy Manager's routing files and service startup links, and a list of installed packages. The firmware, bootloader, USB contents, arbitrary files, and complete copies of third-party apps are outside the scope of the backup. Subscription data stays on the PC. Windows encrypts the backup for the same PC and user account.
 3. To roll back, reinstall the original firmware using GL.iNet's instructions and skip carrying over settings from the experimental firmware. Connect to the router by Ethernet, set up administrator access, and connect in the app. If the router's SSH host key changed after flashing, verify the new fingerprint on your router before updating its entry in `known_hosts`.
 4. Open **Backups…** and click **Restore from file…**. The app checks the router model, firmware, and MAC address before restoring settings and files. A write failure can leave the restore incomplete. After the app reports success, reboot the router, reconnect using the original address and password, and check DNS and proxy operation. If the log lists missing packages or version differences, install the required package versions separately.
+
+## Auto Select by connection quality
+
+In **Auto Select**, choose **By connection quality** and set the interval between rounds. The app first probes latency for profiles from saved subscriptions. It then measures downloads through up to five profiles on Flint 2, including the current profile when known. A rotating candidate gives other reachable servers a chance to be measured. Each transfer downloads 2 MB over HTTPS from Cloudflare.
+
+The app ranks servers by median download speed and connection delay, with a penalty for failed transfers in the last five measured samples per server. It keeps a working current server unless the challenger has a score at least 15% higher. The same candidate must win two consecutive rounds before any switch. If no download succeeds, the app keeps the current server. The event log records why the general proxy switched. These measurements cover the route from the router through the proxy to the test site.
+
+## Diagnose a slow pinned server
+
+Under **Auto Select**, pin a server and click **Test pinned server speed**. The app downloads up to 8 MB twice from Cloudflare using the same pinned proxy. The PC measurement includes SSH forwarding. The Flint 2 measurement starts on the router and skips forwarding. The app reports download speed and time to first byte separately.
+
+If both download rates are low, try a different pinned server or compare another destination. If the router is consistently much faster than the PC, check the connection to Flint 2 and repeat over Ethernet if possible. These are single downloads to one destination. Results can vary between runs. The separate latency check in **Servers** does not download a large file.
+
+## Route a virtual machine through a fixed server
+
+1. Select the server in **Servers**, then open **Auto Select → Export VM tunnel…**. Choose the guest OS and save the JSON. You can export without connecting to Flint 2. For Hysteria 2 with a hostname, enter its actual IPv4 or IPv6 address so the client can reach it without routing its own connection into the tunnel.
+2. Copy the file to the guest and keep it private. It contains server credentials. Keep a working network adapter in the guest. NAT is sufficient if it can reach the selected server.
+3. For an Xray profile, install an [Xray release](https://github.com/XTLS/Xray-core/releases) with the documented [TUN inbound settings](https://xtls.github.io/en/config/inbounds/tun.html) in the guest. Run xray run -c flint-guest-xray.json as administrator or root. The Linux configuration requires systemd-resolved 240 or newer and /dev/net/tun. Windows needs Wintun.
+4. For Hysteria 2, install the [Hysteria client](https://v2.hysteria.network/docs/getting-started/Client/) in the guest, set a public DNS server such as 1.1.1.1 there, and run hysteria client -c flint-guest-hysteria.json as administrator or root. Windows needs the client with TUN and Wintun support.
+
+The guest connects directly to the exported server and keeps that profile when Flint 2 switches servers. TUN handles system-wide Internet TCP and UDP while the client is running. UDP depends on the selected server and protocol. Local network routes may remain direct. ICMP echo is not a reachability test for this setup. Stopping the guest client restores ordinary routing.
+
+## Full VPN for devices behind Flint 2
+
+1. Connect the app to Flint 2 over its local network and open **Full VPN…**.
+   - Choose **From WireGuard file…** to import a single-peer WireGuard profile with an IPv4 interface address and `0.0.0.0/0` in AllowedIPs.
+   - Choose **Use selected server** to start a separate TUN client on the router with the profile selected in **Servers**. This supports Hysteria 2 and Xray profiles for VLESS, VMess, Trojan and Shadowsocks. It requires a working TUN device and a compatible client already installed on the router. WireGuard support does not require either proxy client.
+2. The router probes the tunnel before changing client routing. The app checks internet access from this PC and offers to keep the new mode. If confirmation does not reach the router within 90 seconds, it restores previous routing.
+3. Choose **Restore previous routing** to turn the mode off. A router reboot also restores ordinary routing. Closing the app after confirmation leaves the mode on.
+
+This manager supports stock GL-MT6000 firmware 4.9.x with network acceleration off. Stop other outgoing VPNs on the router first. The mode covers routed internet traffic from the stock LAN, guest and IoT networks. Ordinary IPv4 DNS queries go through the tunnel, and routed internet IPv6 is blocked. Hysteria 2 and Xray TUN handle TCP and UDP where supported by the selected server. WireGuard also handles other IPv4 protocols. DHCP, access to the router and existing local firewall rules still apply. Traffic generated by router services, remote VPN peers connected to the router and devices using a different gateway is outside this mode. Existing routing and DNS configuration files stay in place.
+
+
+The full VPN window checks the PC's IPv4, IPv6, and router DNS before and after the switch. It shows the router's rollback countdown and offers confirmation after the PC matches the tunnel's IPv4, the router answers DNS, and the control IPv6 address does not respond. These are checks from one PC to specific destinations. After rollback, the app checks that its temporary routes and firewall rules are gone and compares the connection with its observations before enabling VPN. Open **Full VPN → Check** after returning to the app to view an automatic rollback.
+
+The **Event log** keeps the latest 300 events per Windows user in `%APPDATA%\FlintProxyManager\events.json`. It records proxy switches, their reason, and full VPN and rollback outcomes. It stores event types and timestamps, without raw router output or credentials.
