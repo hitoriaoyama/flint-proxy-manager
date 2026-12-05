@@ -21,7 +21,7 @@ The **Console** tab runs shell commands on the router over the current SSH conne
 
 ## Chinese edition (CN) and a missing VPN menu
 
-GL.iNet says its [CN firmware omits VPN functionality](https://forum.gl-inet.com/t/how-to-migrate-vpn-client-wireguard-openvpn-backend-modules-to-the-new-format-without-a-full-device-reset/71120). Flint Proxy Manager reads the hardware region on stock GL-MT6000 routers and shows **Change region CN → US…** on the **Connection** page when it detects CN. The button saves an encrypted factory partition backup on your PC, checks that the partition still matches the backup, then writes two bytes and reboots after confirmation. Language and hardware region are separate settings.
+GL.iNet says its [CN firmware omits VPN functionality](https://forum.gl-inet.com/t/how-to-migrate-vpn-client-wireguard-openvpn-backend-modules-to-the-new-format-without-a-full-device-reset/71120). On stock GL-MT6000 routers, the **Connection** page shows the region used by GL.iNet firmware, the factory region if it differs, and the configured Wi-Fi country. GL.iNet uses the firmware override when present and falls back to the factory region. The **Change region CN → US…** button appears when both the firmware and hardware regions are CN. The button saves an encrypted factory partition backup on your PC, checks that the partition still matches the backup, then writes two bytes and reboots after confirmation. Language and hardware region are separate settings.
 
 On a stock Flint 2, you can check the hardware region over SSH:
 

@@ -1,6 +1,8 @@
 """Read and update the factory region field on the stock Flint 2."""
 
+from dataclasses import dataclass
 import hashlib
+import re
 from pathlib import Path
 import tempfile
 
@@ -20,14 +22,52 @@ grep -qxF PARTNAME=factory /sys/class/block/mmcblk0p2/uevent
 test "$(cat /sys/class/block/mmcblk0p2/start)" = 9216
 test "$(cat /sys/class/block/mmcblk0p2/size)" = 4096
 test "$(cat /proc/gl-hw-info/country_code)" = CN
+test "$(uci -q get board_special.hardware.country_code || cat /proc/gl-hw-info/country_code)" = CN
 test "$(dd if={PARTITION} bs=1 skip={OFFSET} count=2 2>/dev/null)" = CN
 """
+
+
+
+@dataclass(frozen=True)
+class Region:
+    firmware: str
+    hardware: str
+    wifi: str
+
+    @property
+    def can_change(self) -> bool:
+        return self.firmware == self.hardware == "CN"
+
+
+def read_region(ssh):
+    code, output, _ = ssh.run(r"""
+test "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = glinet,gl-mt6000 || exit 1
+test -f /etc/glversion || exit 1
+hardware=$(cat /proc/gl-hw-info/country_code 2>/dev/null)
+firmware=$(uci -q get board_special.hardware.country_code || printf '%s' "$hardware")
+printf 'hardware=%s\nfirmware=%s\n' "$hardware" "$firmware"
+uci -q show wireless | sed -n "s/^wireless\.[^.]*\.country='\([A-Z][A-Z]\)'$/wifi=\1/p"
+""", timeout=5)
+    if code != 0:
+        return None
+    codes = {}
+    wifi = set()
+    for line in output.splitlines():
+        key, _, value = line.partition("=")
+        if re.fullmatch(r"[A-Z]{2}", value):
+            if key == "wifi":
+                wifi.add(value)
+            else:
+                codes[key] = value
+    if not codes:
+        return None
+    return Region(codes.get("firmware", ""), codes.get("hardware", ""), ", ".join(sorted(wifi)))
 
 
 def save_backup(ssh, filename, crypt):
     code, _, _ = ssh.run("set -eu\n" + PREFLIGHT, timeout=8)
     if code != 0:
-        raise RuntimeError(tr("Смена региона доступна только для Flint 2 с заводской разметкой и регионом CN."))
+        raise RuntimeError(tr("Смена региона доступна только для Flint 2 с заводской разметкой, если аппаратный регион и регион прошивки — CN."))
     data = download(ssh, PARTITION)
     if len(data) != SIZE or data[OFFSET:OFFSET + 2] != b"CN":
         raise RuntimeError(tr("Не удалось получить полную копию заводского раздела."))

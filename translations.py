@@ -1761,7 +1761,7 @@ MESSAGES = {
     'Сменить регион CN → US…': ('Change region CN → US…', '将地区从 CN 改为 US…'),
     'Аппаратный регион: CN': ('Hardware region: CN', '硬件地区：CN'),
     'Смена аппаратного региона': ('Change hardware region', '更改硬件地区'),
-    'Смена региона доступна только для Flint 2 с заводской разметкой и регионом CN.': ('Region change requires a Flint 2 with the factory partition layout and CN region.', '仅支持使用原厂分区布局且地区为 CN 的 Flint 2。'),
+    'Смена региона доступна только для Flint 2 с заводской разметкой, если аппаратный регион и регион прошивки — CN.': ('Region change requires a Flint 2 with the factory layout and both firmware and hardware set to CN.', '仅支持使用原厂分区布局且固件地区与硬件地区均为 CN 的 Flint 2。'),
     'Не удалось получить полную копию заводского раздела.': ('Could not read the entire factory partition.', '无法读取完整的出厂分区。'),
     'Не удалось подтвердить запись US. Не повторяй операцию до проверки раздела.': ('Could not verify the US write. Check the partition before retrying.', '无法验证 US 写入结果。请先检查分区，再尝试重试。'),
     'Проверка раздела перед записью не прошла. Регион не изменён.': ('The pre-write partition check failed. The region was not changed.', '写入前分区检查失败。地区未更改。'),
@@ -1773,4 +1773,7 @@ MESSAGES = {
     'Перед сменой региона отключи полный VPN.': ('Turn off full VPN before changing the region.', '更改地区前请关闭全局 VPN。'),
     'Копия сохранена: {0}\n\nЗаписать US в заводской раздел и перезагрузить роутер? Подключённые устройства временно потеряют сеть.': ('Backup saved: {0}\n\nWrite US to the factory partition and reboot? Connected devices will temporarily lose connectivity.', '备份已保存：{0}\n\n要将 US 写入出厂分区并重启吗？已连接设备将暂时断网。'),
     'Меняю регион на US…': ('Changing region to US…', '正在将地区改为 US…'),
+    "Регион прошивки: {0}": ("Firmware region: {0}", "固件地区：{0}"),
+    "Заводской: {0}": ("Factory: {0}", "出厂地区：{0}"),
+    "Wi-Fi: {0}": ("Wi-Fi: {0}", "Wi-Fi：{0}"),
 }

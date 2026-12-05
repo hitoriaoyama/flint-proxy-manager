@@ -190,16 +190,6 @@ class RouterSSH:
         self.close()
         raise RuntimeError(tr("Роутер не принял логин или пароль."))
 
-    def flint_hardware_region(self) -> str:
-        """Read the hardware region on the stock GL-MT6000 without changing it."""
-        code, result, _ = self.run(
-            'test "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = glinet,gl-mt6000 '
-            '&& test -f /etc/glversion && cat /proc/gl-hw-info/country_code',
-            timeout=5,
-        )
-        region = result.strip().upper()
-        return region if code == 0 and re.fullmatch(r"[A-Z]{2}", region) else ""
-
     def _known_hosts_path(self) -> str:
         return os.path.join(os.path.expanduser("~"), ".ssh", "known_hosts")
 
@@ -1356,13 +1346,13 @@ class ManagerApp:
         ttk.Checkbutton(connection, text=tr("Запомнить пароль"), variable=self.remember_password_var,
                         command=self.remember_password_changed).grid(row=2, column=0, columnspan=4,
                                                                      sticky="w", pady=(6, 0))
-        self.cn_notice = ttk.Frame(connection)
-        self.cn_notice.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 0))
-        ttk.Label(self.cn_notice, text=tr("Аппаратный регион: CN"), style="Region.TLabel").pack(side="left")
-        self.region_button = ttk.Button(self.cn_notice, text=tr("Сменить регион CN → US…"),
+        self.region_panel = ttk.Frame(connection)
+        self.region_panel.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        self.region_label = ttk.Label(self.region_panel, style="Muted.TLabel")
+        self.region_label.pack(side="left")
+        self.region_button = ttk.Button(self.region_panel, text=tr("Сменить регион CN → US…"),
                                         command=self.change_factory_region)
-        self.region_button.pack(side="left", padx=8)
-        self.cn_notice.grid_remove()
+        self.region_panel.grid_remove()
         summary = ttk.LabelFrame(tab, text=tr("Состояние Flint 2"), padding=11)
         summary.pack(fill="x")
         self.overview_fields = {}
@@ -2216,7 +2206,7 @@ class ManagerApp:
         def finish(error, written=False, rebooting=False):
             dialog.destroy()
             if written:
-                self.cn_notice.grid_remove()
+                self.region_panel.grid_remove()
                 self.stop_pinned()
                 self.reset_overview()
             if rebooting:
@@ -2269,7 +2259,7 @@ class ManagerApp:
         password, remember = self.password_var.get(), self.remember_password_var.get()
         self.connecting = True
         self.connect_button.state(["disabled"])
-        self.cn_notice.grid_remove()
+        self.region_panel.grid_remove()
         self.reset_overview()
         self.cancel_stats_timer()
         self.folder_request += 1
@@ -2308,9 +2298,9 @@ class ManagerApp:
                 _, engine, _ = ssh.run("if [ -f /opt/proxy-rules/current_engine ]; then cat /opt/proxy-rules/current_engine; fi")
                 _, dnsmasq, _ = ssh.run("if [ -f /etc/dnsmasq.conf ]; then cat /etc/dnsmasq.conf; fi")
                 try:
-                    region = ssh.flint_hardware_region()
+                    region = factory_region.read_region(ssh)
                 except (OSError, RuntimeError, paramiko.SSHException):
-                    region = ""
+                    region = None
                 error = None
                 if remember and not self.closing.is_set():
                     try:
@@ -2326,7 +2316,7 @@ class ManagerApp:
                     ssh.close()
                 if not self.closing.is_set():
                     try:
-                        self.root.after(0, finish, None, "", [], str(exc), None, "")
+                        self.root.after(0, finish, None, "", [], str(exc), None, None)
                     except (RuntimeError, tk.TclError):
                         pass
 
@@ -2340,8 +2330,17 @@ class ManagerApp:
                 messagebox.showerror(tr("Ошибка подключения"), error, parent=self.root)
                 return
             self.ssh = ssh
-            if region == "CN":
-                self.cn_notice.grid()
+            self.region_button.pack_forget()
+            if region is not None:
+                parts = [tr("Регион прошивки: {0}", region.firmware or "—")]
+                if region.hardware and region.hardware != region.firmware:
+                    parts.append(tr("Заводской: {0}", region.hardware))
+                if region.wifi:
+                    parts.append(tr("Wi-Fi: {0}", region.wifi))
+                self.region_label.configure(text="  ·  ".join(parts))
+                if region.can_change:
+                    self.region_button.pack(side="left", padx=8)
+                self.region_panel.grid()
             self.password_var.set("")
             self.engine_var.set(tr("Основной прокси: {0}", engine or tr("не определён")))
             self.domains = domains
