@@ -10,7 +10,7 @@ Download the x64 setup from [GitHub Releases](https://github.com/hitoriaoyama/fl
 
 ## Run from source
 
-The interface supports Russian, English, and Simplified Chinese. To change languages, open **Settings** in the sidebar, choose a language, and click **Save**. Exit the app from the Windows notification area and launch it again. This guide uses the English interface labels.
+The interface supports Russian, English, Simplified Chinese, and Japanese. To change languages, open **Settings** in the sidebar, choose a language, and click **Save**. Exit the app from the Windows notification area and launch it again. This guide uses the English interface labels.
 
 1. Install Python 3.10 or newer for Windows with Tkinter.
 2. Double-click `setup.bat` once to install the SSH library.

@@ -5,8 +5,9 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from translations import MESSAGES
+from translations_ja import MESSAGES_JA
 
-LANGUAGES = {"ru": "Русский", "en": "English", "zh-CN": "简体中文"}
+LANGUAGES = {"ru": "Русский", "en": "English", "zh-CN": "简体中文", "ja": "日本語"}
 _TRANSLATION_INDEX = {"en": 0, "zh-CN": 1}
 _language = "ru"
 
@@ -43,7 +44,11 @@ def save_language(language):
 
 
 def tr(message, *args):
-    translations = MESSAGES.get(message)
-    if translations is not None and _language in _TRANSLATION_INDEX:
-        message = translations[_TRANSLATION_INDEX[_language]]
+    if _language == "ja":
+        translations = MESSAGES.get(message)
+        message = MESSAGES_JA.get(message, translations[0] if translations else message)
+    elif _language in _TRANSLATION_INDEX:
+        translations = MESSAGES.get(message)
+        if translations is not None:
+            message = translations[_TRANSLATION_INDEX[_language]]
     return message.format(*args) if args else message

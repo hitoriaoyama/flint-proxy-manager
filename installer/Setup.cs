@@ -7,12 +7,12 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Flint Proxy Manager Setup")]
 [assembly: AssemblyProduct("Flint Proxy Manager")]
-[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.0.2.0")]
 
 internal static class Setup
 {
     const string Name = "Flint Proxy Manager";
-    const string Version = "1.0.1";
+    const string Version = "1.0.2";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\FlintProxyManager";
 
     static string InstallPath = Path.Combine(
