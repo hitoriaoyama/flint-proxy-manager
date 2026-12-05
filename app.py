@@ -3325,10 +3325,28 @@ class ManagerApp:
 
 
 def main() -> None:
-    language = load_language()
-    root = tk.Tk()
-    ManagerApp(root, language)
-    root.mainloop()
+    instance = None
+    try:
+        if os.name == "nt":
+            from windows_instance import WindowsInstance
+            instance = WindowsInstance()
+            if not instance.primary:
+                instance.request_restore()
+                return
+        language = load_language()
+        root = tk.Tk()
+        app = ManagerApp(root, language)
+        if instance:
+            def poll_restore():
+                if instance.restore_requested():
+                    app.restore_window()
+                root.after(200, poll_restore)
+
+            root.after(0, poll_restore)
+        root.mainloop()
+    finally:
+        if instance:
+            instance.close()
 
 
 if __name__ == "__main__":
