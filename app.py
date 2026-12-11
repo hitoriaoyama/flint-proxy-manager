@@ -814,9 +814,14 @@ def hysteria_config(existing: str, profile: dict) -> str:
 
 
 def discord_config(profile: dict) -> str:
-    outbound = json.loads(json.dumps(profile["outbound"]))
-    outbound["tag"] = "discord-vless"
-    outbound["mux"] = {"enabled": True, "xudpConcurrency": 16, "xudpProxyUDP443": "allow"}
+    protocol = profile.get("protocol")
+    if protocol == "hysteria2":
+        outbound = {"protocol": "socks", "settings": {"servers": [{"address": "127.0.0.1", "port": 10810}]}}
+    else:
+        outbound = json.loads(json.dumps(profile["outbound"]))
+        if protocol == "vless":
+            outbound["mux"] = {"enabled": True, "xudpConcurrency": 16, "xudpProxyUDP443": "allow"}
+    outbound["tag"] = "discord-voice"
     config = {
         "log": {"loglevel": "warning"},
         "inbounds": [{
@@ -825,7 +830,7 @@ def discord_config(profile: dict) -> str:
             "streamSettings": {"sockopt": {"tproxy": "tproxy"}}, "tag": "discord-udp-in",
         }],
         "outbounds": [outbound],
-        "routing": {"rules": [{"type": "field", "inboundTag": ["discord-udp-in"], "outboundTag": "discord-vless"}]},
+        "routing": {"rules": [{"type": "field", "inboundTag": ["discord-udp-in"], "outboundTag": "discord-voice"}]},
     }
     return json.dumps(config, ensure_ascii=False, indent=2)
 
@@ -1108,6 +1113,11 @@ class ManagerApp:
             button = ttk.Radiobutton(modes, text=tr(label), value=value, variable=self.auto_mode)
             button.pack(side="left", padx=(0, 14))
             self.auto_mode_buttons.append(button)
+        self.auto_follow_voice = tk.BooleanVar(value=True)
+        voice_button = ttk.Checkbutton(automatic, text=tr("Переключать Discord Voice вместе с основным сервером"),
+                                       variable=self.auto_follow_voice)
+        voice_button.pack(anchor="w", pady=(0, 7))
+        self.auto_mode_buttons.append(voice_button)
         ttk.Label(automatic, wraplength=680, justify="left", text=tr(
             "Режим качества проверяет скорость и сбои. До 10 МБ тестовых загрузок за цикл."
         )).pack(anchor="w", pady=(0, 7))
@@ -2738,6 +2748,7 @@ class ManagerApp:
             messagebox.showerror(tr("Автовыбор"), str(exc))
             return
         quality = quality_selection.QualitySelection() if self.auto_mode.get() == "quality" else None
+        follow_voice = self.auto_follow_voice.get()
         cancel = self.auto_cancel = threading.Event()
         self.ping_running = True
         self.auto_button.configure(text=tr("Остановить автовыбор"))
@@ -2756,7 +2767,8 @@ class ManagerApp:
             try:
                 while not cancel.is_set():
                     profiles = {self.profile_key(p): p for sub in list(self.subscriptions)
-                                for p in sub.get("profiles", [])}
+                                for p in sub.get("profiles", [])
+                                if not follow_voice or p.get("protocol") != "http"}
                     delays = {}
                     for index, (key, profile) in enumerate(profiles.items(), 1):
                         if cancel.is_set():
@@ -2770,7 +2782,7 @@ class ManagerApp:
                     if cancel.is_set():
                         return
                     if quality is not None:
-                        result = self.quality_round(ssh, profiles, delays, quality, cancel, switch)
+                        result = self.quality_round(ssh, profiles, delays, quality, cancel, switch, follow_voice)
                     elif delays:
                         key = min(delays, key=delays.get)
                         profile = profiles[key]
@@ -2781,6 +2793,14 @@ class ManagerApp:
                         result = tr("Нет доступных серверов.")
                     if cancel.is_set():
                         return
+                    if follow_voice and self.auto_profile is not None and self.auto_profile.get("protocol") != "http":
+                        try:
+                            if self.switch_discord_voice(ssh, self.auto_profile):
+                                self.root.after(0, self.record_event, "proxy_discord")
+                                self.root.after(0, self.log, tr("Discord Voice обновлён: {0}", self.auto_profile["name"]))
+                        except (OSError, TimeoutError, ValueError, RuntimeError, paramiko.SSHException):
+                            self.root.after(0, self.log, tr("Discord Voice не переключился. Повторю в следующем цикле."))
+                            self.root.after(0, self.record_event, "proxy_failed")
                     self.root.after(0, self.auto_status.set, tr("{0} Следующий замер через {1} мин.", result, interval))
                     cancel.wait(interval * 60)
             except Exception as exc:
@@ -2800,13 +2820,13 @@ class ManagerApp:
 
         threading.Thread(target=run, daemon=True).start()
 
-    def quality_round(self, ssh, profiles, delays, quality, cancel, switch):
+    def quality_round(self, ssh, profiles, delays, quality, cancel, switch, follow_voice=False):
         current = self.auto_current
         # A manually selected server may not belong to a saved subscription.
         # The quality loop can measure it when its profile is still loaded.
         if current is not None and current not in profiles:
             profile = self.auto_profile
-            if profile is not None:
+            if profile is not None and (not follow_voice or profile.get("protocol") != "http"):
                 profiles[current] = profile
         candidates = quality.shortlist(delays, current if current in profiles else None)
         samples = {}
@@ -3050,18 +3070,12 @@ class ManagerApp:
     def apply_discord(self) -> None:
         try:
             ssh = self.require_connection()
+            if self.auto_cancel is not None:
+                raise RuntimeError(tr("Сначала останови автовыбор."))
             profile = self.selected_profile()
             if profile.get("protocol") != "vless":
                 raise RuntimeError(tr("Для отдельного Discord Voice сейчас можно выбрать только VLESS."))
-            ssh.write_temp("discord.json", discord_config(profile))
-            command = (
-                "xray run -test -c /tmp/flint-proxy-manager-discord.json && "
-                "cp /tmp/flint-proxy-manager-discord.json /etc/xray_discord/config.json && "
-                "chmod 600 /etc/xray_discord/config.json && /etc/init.d/xray-discord restart"
-            )
-            status, out, err = ssh.run(command)
-            if status:
-                raise RuntimeError((err or out).strip() or tr("Роутер не применил профиль Discord."))
+            self.switch_discord_voice(ssh, profile)
             self.log(tr("Discord Voice обновлён: {0}", profile['name']))
             self.record_event("proxy_discord")
             messagebox.showinfo(tr("Готово"), tr("Профиль Discord Voice применён. Остальной трафик не затронут."))
@@ -3069,6 +3083,37 @@ class ManagerApp:
             self.record_event("proxy_failed")
             self.log(str(exc))
             messagebox.showerror(tr("Не удалось применить профиль"), str(exc))
+
+    @staticmethod
+    def switch_discord_voice(ssh, profile) -> bool:
+        command = """set -eu
+umask 077
+config=/etc/xray_discord/config.json
+stage=$(mktemp /etc/xray_discord/.flint-discord.XXXXXX)
+backup="$stage.backup"
+trap 'rm -f "$stage" "$backup"' EXIT
+cat > "$stage"
+listening() {
+    netstat -lnup 2>/dev/null | awk '$4 == "127.0.0.1:10054" && $NF ~ /\\/xray$/ {ok=1} END {exit !ok}'
+}
+if cmp -s "$config" "$stage" && listening; then exit 0; fi
+/usr/bin/xray run -test -format json -c "$stage" >&2
+cp -p "$config" "$backup"
+mv -f "$stage" "$config"
+if /etc/init.d/xray-discord restart >&2; then
+    for attempt in 1 2 3 4 5; do
+        if listening; then echo discord-updated; exit 0; fi
+        sleep 1
+    done
+fi
+mv -f "$backup" "$config"
+/etc/init.d/xray-discord restart >&2
+exit 1
+"""
+        status, out, err = ssh.run_with_input(command, discord_config(profile).encode("utf-8"), timeout=25)
+        if status:
+            raise RuntimeError((err or out).strip() or tr("Роутер не применил профиль Discord."))
+        return "discord-updated" in out.splitlines()
 
     def apply_general(self) -> None:
         try:

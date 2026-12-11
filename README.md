@@ -68,6 +68,7 @@ The **Connection** page shows the routing mode, the active proxy or tunnel type,
 ## What it changes
 
 - **Discord profile:** updates `/etc/xray_discord/config.json` and restarts `xray-discord` after Xray validates the generated config. Discord Voice selection is VLESS-only; the server must support XUDP/UDP forwarding.
+- **Switch Discord Voice with the main server:** both automatic selection modes update Discord Voice alongside the selected server. Hysteria 2 uses the router's Hysteria SOCKS listener for UDP. HTTP-only profiles are excluded while this option is enabled. A server must support UDP forwarding for voice calls.
 - **General Xray profile:** validates the generated Xray configuration, then switches the general proxy to the selected VLESS, VMess, Trojan, Shadowsocks, SOCKS, or HTTP outbound. This affects domains routed through `ai_proxy` and any other traffic already using the general engine.
 - **General Hysteria 2 profile:** replaces server/auth/TLS values in `/etc/hysteria/config.yaml`, preserving the router's SOCKS and TProxy listeners. It saves a backup, restarts the existing service, checks that its process started, then switches the general proxy to Hysteria. If startup fails, it restores the previous config and restarts the service.
 - **Proxy status:** the statistics tab reports the active engine and whether Xray, Hysteria 2, redsocks, and Discord listeners are responding. **Restart active proxy** restarts the selected Xray or Hysteria service and refreshes status.

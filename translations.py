@@ -377,6 +377,14 @@ MESSAGES = {
         "Import a supported Happ profile or Xray JSON, or select a server from subscriptions. Discord Voice requires VLESS. Other profiles can be used as the main proxy.",
         "导入受支持的 Happ 配置或 Xray JSON，或从订阅中选择服务器。Discord 语音需要 VLESS，其他配置可用作主代理。",
     ),
+    "Переключать Discord Voice вместе с основным сервером": (
+        "Switch Discord Voice with the main server",
+        "让 Discord 语音跟随主服务器切换",
+    ),
+    "Discord Voice не переключился. Повторю в следующем цикле.": (
+        "Discord Voice could not switch. Retrying in the next cycle.",
+        "Discord 语音切换失败，将在下一轮重试。",
+    ),
     "Автовыбор": (
         "Auto Select",
         "自动选择",
