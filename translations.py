@@ -425,6 +425,22 @@ MESSAGES = {
         "Disconnect pinned server",
         "断开固定服务器",
     ),
+    "Готовые наборы доменов": (
+        "Domain presets",
+        "预设域名组",
+    ),
+    "Добавить все наборы": (
+        "Add all presets",
+        "添加全部预设",
+    ),
+    "Все домены набора уже есть в списке.": (
+        "All domains in the preset are already covered.",
+        "此预设中的所有域名均已包含在列表中。",
+    ),
+    "Добавлено доменов: {0}. Нажми «Применить список к роутеру».": (
+        "Added domains: {0}. Click Apply list to router.",
+        "已添加 {0} 个域名。请点击“将列表应用到路由器”。",
+    ),
     "Сайты": (
         "Domains",
         "域名",

@@ -75,6 +75,8 @@ The **Connection** page shows the routing mode, the active proxy or tunnel type,
 - **Protocol toggle:** **Apply selected profile** selects the chosen Xray-compatible or Hysteria 2 server. **Switch to the current Hysteria profile** returns to the Hysteria profile currently stored on the router.
 - **Domain list:** updates only `ai_proxy` domain entries in `/etc/dnsmasq.conf`, then validates and restarts dnsmasq. Domains resolve into the existing `ai_proxy` ipset and use the current general proxy engine. Use **Add YouTube domains** to include the main video, API, and image domains, then apply the list. Use **Add .jp zone** to add the entire Japanese domain suffix, including .co.jp. Changing YouTube hosts under `*.googlevideo.com` and `*.youtube.com` are normalized to their stable parent domains.
 
+The **Sites** page includes domain presets for ChatGPT, Gemini, Claude, X, Discord, and WhatsApp. After restoring routing on a reset router, use the service buttons or **Add all presets**, then click **Apply list to router**. The presets merge with your existing domain list. Discord Voice has its own routing configuration.
+
 ## Ping and best server
 
 After importing servers and connecting to the router, click **Test latency and select the best server**. Xray-compatible profiles are measured with a temporary Xray SOCKS listener and three HTTPS handshakes to `1.1.1.1`; Hysteria 2 profiles use Hysteria's native ping command. The app displays the median and selects the lowest successful result. Temporary clients/configs are removed after each measurement; the active proxy configuration is not changed. The probes use different handshakes, so ranking is an estimate rather than a general internet speed test.

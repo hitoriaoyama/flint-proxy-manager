@@ -52,6 +52,22 @@ DOMAIN_BEGIN = "# BEGIN FLINT PROXY MANAGER"
 DOMAIN_END = "# END FLINT PROXY MANAGER"
 AI_IPSET_SUFFIX = "/ai_proxy"
 JAPAN_DOMAIN_SUFFIX = "jp"
+SERVICE_DOMAIN_PRESETS: dict[str, tuple[str, ...]] = {
+    "ChatGPT": (
+        "chat.com", "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com",
+        "oaistatsig.com", "cdn.openaimerge.com", "challenges.cloudflare.com",
+    ),
+    "Gemini": (
+        "gemini.google.com", "accounts.google.com", "apis.google.com", "ogs.google.com",
+        "generativelanguage.googleapis.com", "jnn-pa.googleapis.com", "waa-pa.clients6.google.com",
+        "www.googleapis.com", "fonts.googleapis.com", "fonts.gstatic.com", "ssl.gstatic.com",
+        "www.gstatic.com", "lh3.googleusercontent.com", "lh5.googleusercontent.com",
+    ),
+    "Claude": ("claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com"),
+    "X": ("x.com", "twitter.com", "t.co", "twimg.com"),
+    "Discord": ("discord.com", "discord.gg", "discord.media", "discordapp.com", "discordapp.net", "discordcdn.com"),
+    "WhatsApp": ("whatsapp.com", "whatsapp.net", "wa.me", "whatsappbrand.com"),
+}
 HAPP_LINK_RE = re.compile(r"(?:vless|vmess|trojan|shadowsocks|ss|hysteria2|hy2|socks5?)://[^\s\"']+", re.I)
 
 
@@ -1164,6 +1180,14 @@ class ManagerApp:
         ttk.Button(domain_buttons, text=tr("Добавить домены YouTube"), command=self.add_youtube_domains).pack(side="left", padx=(6, 0))
         ttk.Button(domain_buttons, text=tr("Добавить зону .jp"), command=self.add_japan_zone).pack(
             side="left", padx=(6, 0))
+        presets = ttk.LabelFrame(sites_tab, text=tr("Готовые наборы доменов"), padding=6)
+        presets.pack(fill="x", pady=(6, 0))
+        for service, domains in SERVICE_DOMAIN_PRESETS.items():
+            ttk.Button(presets, text=service, command=lambda domains=domains: self.add_domain_preset(domains)).pack(
+                side="left", padx=(0, 5))
+        all_preset_domains = tuple(domain for domains in SERVICE_DOMAIN_PRESETS.values() for domain in domains)
+        ttk.Button(presets, text=tr("Добавить все наборы"),
+                   command=lambda: self.add_domain_preset(all_preset_domains)).pack(side="left")
         site_checks = ttk.Frame(sites_tab)
         site_checks.pack(fill="x", pady=(5, 0))
         self.video_check_button = ttk.Button(site_checks, text=tr("Проверить видеосервер"), command=self.check_video_host)
@@ -3303,6 +3327,17 @@ exit 1
         self.domains = sorted({*self.domains, JAPAN_DOMAIN_SUFFIX})
         self.refresh_domains()
         self.domain_feedback.set(tr("Зона .jp добавлена. Нажми «Применить список к роутеру»."))
+
+    def add_domain_preset(self, domains: tuple[str, ...]) -> None:
+        known = set(self.domains)
+        added = {domain for domain in domains
+                 if not any(domain == existing or domain.endswith("." + existing) for existing in known)}
+        if not added:
+            self.domain_feedback.set(tr("Все домены набора уже есть в списке."))
+            return
+        self.domains = sorted(known | added)
+        self.refresh_domains()
+        self.domain_feedback.set(tr("Добавлено доменов: {0}. Нажми «Применить список к роутеру».", len(added)))
 
     def add_youtube_domains(self) -> None:
         youtube_domains = {
