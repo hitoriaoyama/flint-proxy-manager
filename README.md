@@ -102,6 +102,8 @@ After a factory reset, complete the router's initial setup, set an administrator
 
 ## Auto Select by connection quality
 
+With **Remember password** enabled for the connection, both Auto Select modes use the password from Windows' encrypted storage to reconnect after an SSH interruption. Select **Keep the PC awake during Auto Select** to prevent idle sleep while either mode runs. The screen can turn off normally. If the PC enters sleep manually or through a lid action, Auto Select can resume after the PC wakes.
+
 In **Auto Select**, choose **By connection quality** and set the interval between rounds. The app first probes latency for profiles from saved subscriptions. It then measures downloads through up to five profiles on Flint 2, including the current profile when known. A rotating candidate gives other reachable servers a chance to be measured. Each transfer downloads 2 MB over HTTPS from Cloudflare.
 
 The app ranks servers by median download speed and connection delay, with a penalty for failed transfers in the last five measured samples per server. It keeps a working current server unless the challenger has a score at least 15% higher. The same candidate must win two consecutive rounds before any switch. If no download succeeds, the app keeps the current server. The event log records why the general proxy switched. These measurements cover the route from the router through the proxy to the test site.

@@ -52,6 +52,10 @@ DOMAIN_BEGIN = "# BEGIN FLINT PROXY MANAGER"
 DOMAIN_END = "# END FLINT PROXY MANAGER"
 AI_IPSET_SUFFIX = "/ai_proxy"
 JAPAN_DOMAIN_SUFFIX = "jp"
+AUTO_SSH_CHECK_SECONDS = 15
+AUTO_SSH_RETRY_SECONDS = 10
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
 SERVICE_DOMAIN_PRESETS: dict[str, tuple[str, ...]] = {
     "ChatGPT": (
         "chat.com", "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com",
@@ -199,6 +203,7 @@ class RouterSSH:
             self._verify_host_key(key)
             self.transport.auth_password(username, password, fallback=False)
             if self.transport.is_authenticated():
+                self.transport.set_keepalive(AUTO_SSH_CHECK_SECONDS)
                 return
         except Exception:
             self.close()
@@ -238,40 +243,25 @@ class RouterSSH:
         known.save(known_file)
 
     def run(self, command: str, timeout: int = 25) -> tuple[int, str, str]:
-        if not self.transport or not self.transport.is_active():
-            raise RuntimeError(tr("SSH-соединение закрыто. Подключись к роутеру заново."))
-        channel = self.transport.open_session(timeout=timeout)
-        channel.settimeout(timeout)
-        channel.exec_command(command)
-        stdout = bytearray()
-        stderr = bytearray()
-        deadline = time.monotonic() + timeout
-        while not channel.exit_status_ready():
-            if time.monotonic() > deadline:
-                channel.close()
-                raise TimeoutError(tr("Роутер не ответил вовремя."))
-            if channel.recv_ready():
-                stdout.extend(channel.recv(65536))
-            if channel.recv_stderr_ready():
-                stderr.extend(channel.recv_stderr(65536))
-            time.sleep(0.03)
-        while channel.recv_ready():
-            stdout.extend(channel.recv(65536))
-        while channel.recv_stderr_ready():
-            stderr.extend(channel.recv_stderr(65536))
-        status = channel.recv_exit_status()
-        channel.close()
-        return status, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
+        return self.run_with_input(command, None, timeout)
 
-    def run_with_input(self, command: str, data: bytes, timeout: int = 30) -> tuple[int, str, str]:
-        if not self.transport or not self.transport.is_active():
-            raise RuntimeError(tr("SSH-соединение закрыто. Подключись к роутеру заново."))
+    def run_with_input(self, command: str, data: bytes | None, timeout: int = 30) -> tuple[int, str, str]:
+        if not self.is_connected():
+            raise ConnectionError(tr("SSH-соединение закрыто. Подключись к роутеру заново."))
         channel = self.transport.open_session(timeout=timeout)
         channel.settimeout(timeout)
-        channel.exec_command(command)
         try:
-            channel.sendall(data)
-            channel.shutdown_write()
+            # Paramiko's channel timeout does not cover the remote exec acknowledgment.
+            timer = threading.Timer(timeout, self.close)
+            timer.daemon = True
+            timer.start()
+            try:
+                channel.exec_command(command)
+            finally:
+                timer.cancel()
+            if data is not None:
+                channel.sendall(data)
+                channel.shutdown_write()
             deadline = time.monotonic() + timeout
             stdout = bytearray()
             stderr = bytearray()
@@ -288,6 +278,8 @@ class RouterSSH:
             while channel.recv_stderr_ready():
                 stderr.extend(channel.recv_stderr(65536))
             status = channel.recv_exit_status()
+            if status == -1:
+                raise ConnectionError(tr("SSH-соединение закрыто. Подключись к роутеру заново."))
             return status, stdout.decode("utf-8", "replace"), stderr.decode("utf-8", "replace")
         finally:
             channel.close()
@@ -297,18 +289,8 @@ class RouterSSH:
         allowed = {"discord.json", "general.json", "dnsmasq.conf", "hysteria.yaml", "probe.json", "probe.yaml"}
         if filename not in allowed:
             raise ValueError(tr("Недопустимое имя временного файла."))
-        channel = self.transport.open_session(timeout=15)
-        channel.exec_command(f"umask 077; cat > /tmp/flint-proxy-manager-{filename}")
-        channel.sendall(content.encode("utf-8"))
-        channel.shutdown_write()
-        deadline = time.monotonic() + 20
-        while not channel.exit_status_ready():
-            if time.monotonic() > deadline:
-                channel.close()
-                raise TimeoutError(tr("Не удалось передать файл на роутер."))
-            time.sleep(0.03)
-        status = channel.recv_exit_status()
-        channel.close()
+        status, _, _ = self.run_with_input(f"umask 077; cat > /tmp/flint-proxy-manager-{filename}",
+                                           content.encode("utf-8"), timeout=20)
         if status != 0:
             raise RuntimeError(tr("Роутер не сохранил временный файл."))
 
@@ -429,25 +411,24 @@ class RouterSSH:
 
     def measure_proxy_latency(self, profile: dict) -> float:
         """Measure latency to the same target using each protocol's native proxy probe."""
-        port = 19981
         if profile.get("protocol") == "hysteria2":
             config = "server: " + json.dumps(profile["uri"], ensure_ascii=False) + "\n"
-            filename = "probe.yaml"
-            config_path = f"/tmp/flint-proxy-manager-{filename}"
-            self.write_temp(filename, config)
             command = (
-                f"cleanup() {{ rm -f {config_path}; }}\n"
-                "trap cleanup EXIT\n"
+                "umask 077\n"
+                "dir=$(mktemp -d /tmp/flint-latency.XXXXXX) || exit 1\n"
+                "trap 'rm -f \"$dir/profile.yaml\"; rmdir \"$dir\"' EXIT\n"
+                "trap 'exit 1' HUP INT TERM\n"
+                "cat > \"$dir/profile.yaml\" || exit 1\n"
                 "n=0\n"
                 "while [ $n -lt 3 ]; do\n"
-                f"  output=$(timeout 8 /usr/bin/hysteria ping 1.1.1.1:443 -c {config_path} 2>&1) || {{ printf '%s\\n' \"$output\"; exit 1; }}\n"
+                "  output=$(timeout 8 /usr/bin/hysteria ping 1.1.1.1:443 -c \"$dir/profile.yaml\" 2>&1) || { printf '%s\\n' \"$output\"; exit 1; }\n"
                 "  result=$(printf '%s\\n' \"$output\" | sed -n 's/.*\"time\": \"\\([0-9.]*\\)ms\".*/\\1/p' | tail -n 1)\n"
                 "  if [ -z \"$result\" ]; then printf '%s\\n' \"$output\"; exit 1; fi\n"
                 "  printf '%s\\n' \"$result\"\n"
                 "  n=$((n + 1))\n"
                 "done"
             )
-            status, out, err = self.run(command, timeout=35)
+            status, out, err = self.run_with_input(command, config.encode("utf-8"), timeout=35)
             if status:
                 raise RuntimeError((err or out).strip() or tr("Hysteria не вернула результат проверки."))
             samples = [float(line.strip()) for line in out.splitlines() if re.fullmatch(r"\d+(?:\.\d+)?", line.strip())]
@@ -456,6 +437,7 @@ class RouterSSH:
             samples.sort()
             return samples[1]
         elif isinstance(profile.get("outbound"), dict):
+            port = 24000 + uuid.uuid4().int % 12000
             outbound = json.loads(json.dumps(profile["outbound"]))
             outbound["tag"] = "proxy"
             config = json.dumps({
@@ -466,19 +448,21 @@ class RouterSSH:
                 }],
                 "outbounds": [outbound, {"protocol": "freedom", "settings": {}, "tag": "direct"}],
             }, ensure_ascii=False, indent=2)
-            filename = "probe.json"
-            binary_command = f"/usr/bin/xray run -c /tmp/flint-proxy-manager-{filename}"
-            config_path = f"/tmp/flint-proxy-manager-{filename}"
         else:
             raise ValueError(tr("Неизвестный тип прокси для замера."))
 
-        log_path = "/tmp/flint-proxy-manager-probe.log"
-        self.write_temp(filename, config)
         command = (
-            f"{binary_command} >{log_path} 2>&1 </dev/null &\n"
-            "pid=$!\n"
-            f"cleanup() {{ kill \"$pid\" 2>/dev/null; wait \"$pid\" 2>/dev/null; rm -f {config_path} {log_path}; }}\n"
+            "umask 077\n"
+            "dir=$(mktemp -d /tmp/flint-latency.XXXXXX) || exit 1\n"
+            "pid=\n"
+            'cleanup() { if [ -n "$pid" ]; then kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; fi; '
+            'rm -f "$dir/profile.json" "$dir/probe.log"; rmdir "$dir"; }\n'
             "trap cleanup EXIT\n"
+            "trap 'exit 1' HUP INT TERM\n"
+            "cat > \"$dir/profile.json\" || exit 1\n"
+            f"if netstat -lnt | grep -q ':{port} '; then exit 1; fi\n"
+            '/usr/bin/xray run -c "$dir/profile.json" >"$dir/probe.log" 2>&1 </dev/null &\n'
+            "pid=$!\n"
             "ready=0\n"
             "tries=0\n"
             "while [ $tries -lt 50 ]; do\n"
@@ -489,7 +473,7 @@ class RouterSSH:
             "  sleep 0.1\n"
             "  tries=$((tries + 1))\n"
             "done\n"
-            "if [ \"$ready\" -ne 1 ]; then cat " + log_path + "; exit 1; fi\n"
+            'if [ "$ready" -ne 1 ]; then cat "$dir/probe.log"; exit 1; fi\n'
             "n=0\n"
             "while [ $n -lt 3 ]; do\n"
             f"  result=$(curl --socks5-hostname 127.0.0.1:{port} --connect-timeout 5 --max-time 10 -k -sS -o /dev/null -w '%{{time_appconnect}}' https://1.1.1.1/cdn-cgi/trace) || exit 1\n"
@@ -497,7 +481,7 @@ class RouterSSH:
             "  n=$((n + 1))\n"
             "done"
         )
-        status, out, err = self.run(command, timeout=40)
+        status, out, err = self.run_with_input(command, config.encode("utf-8"), timeout=40)
         if status:
             raise RuntimeError((err or out).strip() or tr("Не удалось провести замер через прокси."))
         try:
@@ -508,6 +492,14 @@ class RouterSSH:
             raise RuntimeError(tr("Туннель не вернул три успешных замера."))
         samples.sort()
         return samples[1]
+
+    def is_connected(self) -> bool:
+        return self.transport.is_active() and self.transport.is_authenticated()
+
+    def check_connection(self) -> None:
+        status, _, _ = self.run("true", timeout=5)
+        if status:
+            raise ConnectionError(tr("Роутер не ответил на проверку SSH."))
 
     def close(self) -> None:
         if getattr(self, "transport", None):
@@ -991,6 +983,7 @@ class ManagerApp:
         self.stats_visible = False
         self.files_loaded = False
         self.ssh: RouterSSH | None = None
+        self.can_reconnect_router = False
         self.profiles: list[dict] = []
         self.ping_running = False
         self.subscriptions: list[dict] = []
@@ -1134,6 +1127,12 @@ class ManagerApp:
                                        variable=self.auto_follow_voice)
         voice_button.pack(anchor="w", pady=(0, 7))
         self.auto_mode_buttons.append(voice_button)
+        self.auto_keep_awake = tk.BooleanVar(value=False)
+        if os.name == "nt":
+            awake_button = ttk.Checkbutton(automatic, text=tr("Не переводить ПК в сон во время автовыбора"),
+                                           variable=self.auto_keep_awake)
+            awake_button.pack(anchor="w", pady=(0, 7))
+            self.auto_mode_buttons.append(awake_button)
         ttk.Label(automatic, wraplength=680, justify="left", text=tr(
             "Режим качества проверяет скорость и сбои. До 10 МБ тестовых загрузок за цикл."
         )).pack(anchor="w", pady=(0, 7))
@@ -1377,9 +1376,10 @@ class ManagerApp:
         self.connect_button = ttk.Button(connection, text=tr("Подключить"), style="Accent.TButton",
                                          command=self.connect_router)
         self.connect_button.grid(row=1, column=3, sticky="ew")
-        ttk.Checkbutton(connection, text=tr("Запомнить пароль"), variable=self.remember_password_var,
-                        command=self.remember_password_changed).grid(row=2, column=0, columnspan=4,
-                                                                     sticky="w", pady=(6, 0))
+        self.remember_password_button = ttk.Checkbutton(
+            connection, text=tr("Запомнить пароль"), variable=self.remember_password_var,
+            command=self.remember_password_changed)
+        self.remember_password_button.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
         self.region_panel = ttk.Frame(connection)
         self.region_panel.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 0))
         self.region_label = ttk.Label(self.region_panel, style="Muted.TLabel")
@@ -1622,7 +1622,7 @@ class ManagerApp:
         self.output.configure(state="disabled")
 
     def require_connection(self) -> RouterSSH:
-        if not self.ssh or not self.ssh.transport.is_active() or not self.ssh.transport.is_authenticated():
+        if not self.ssh or not self.ssh.is_connected():
             raise RuntimeError(tr("Сначала подключись к Flint 2."))
         return self.ssh
 
@@ -2293,6 +2293,7 @@ class ManagerApp:
         password, remember = self.password_var.get(), self.remember_password_var.get()
         self.connecting = True
         self.connect_button.state(["disabled"])
+        self.remember_password_button.state(["disabled"])
         self.region_panel.grid_remove()
         self.reset_overview()
         self.cancel_stats_timer()
@@ -2300,6 +2301,7 @@ class ManagerApp:
         self.status_var.set(tr("Подключаюсь…"))
         self.status_badge.configure(bg="#E5EDFF", fg="#224A9B")
         old_ssh, self.ssh = self.ssh, None
+        self.can_reconnect_router = False
         self.auto_current = None
         self.auto_profile = None
         self.stop_pinned()
@@ -2328,7 +2330,10 @@ class ManagerApp:
             try:
                 if old_ssh:
                     old_ssh.close()
-                ssh = RouterSSH(host, user, password, trust_prompt=trust)
+                login_password = password
+                if remember and not login_password:
+                    login_password = RouterPasswordVault.load() or ""
+                ssh = RouterSSH(host, user, login_password, trust_prompt=trust)
                 _, engine, _ = ssh.run("if [ -f /opt/proxy-rules/current_engine ]; then cat /opt/proxy-rules/current_engine; fi")
                 _, dnsmasq, _ = ssh.run("if [ -f /etc/dnsmasq.conf ]; then cat /etc/dnsmasq.conf; fi")
                 try:
@@ -2338,7 +2343,7 @@ class ManagerApp:
                 error = None
                 if remember and not self.closing.is_set():
                     try:
-                        RouterPasswordVault.save(password)
+                        RouterPasswordVault.save(login_password)
                     except (OSError, RuntimeError) as exc:
                         error = str(exc)
                 if self.closing.is_set():
@@ -2357,6 +2362,7 @@ class ManagerApp:
         def finish(ssh, engine, domains, error, save_error, region):
             self.connecting = False
             self.connect_button.state(["!disabled"])
+            self.remember_password_button.state(["!disabled"])
             if error is not None:
                 self.status_var.set(tr("Ошибка подключения"))
                 self.status_badge.configure(bg="#F9E2E1", fg="#982D2B")
@@ -2364,6 +2370,7 @@ class ManagerApp:
                 messagebox.showerror(tr("Ошибка подключения"), error, parent=self.root)
                 return
             self.ssh = ssh
+            self.can_reconnect_router = remember and save_error is None
             self.region_button.pack_forget()
             if region is not None:
                 parts = [tr("Регион прошивки: {0}", region.firmware or "—")]
@@ -2415,6 +2422,7 @@ class ManagerApp:
             return
         try:
             RouterPasswordVault.delete()
+            self.can_reconnect_router = False
             self.log(tr("Сохранённый пароль удалён."))
         except Exception as exc:
             self.remember_password_var.set(True)
@@ -2760,7 +2768,7 @@ class ManagerApp:
             self.auto_status.set(tr("Останавливаю после текущей операции…"))
             return
         try:
-            ssh = self.require_connection()
+            ssh = self.ssh if self.can_reconnect_router and self.ssh else self.require_connection()
             interval = int(self.auto_minutes.get())
             if not 1 <= interval <= 1440:
                 raise ValueError(tr("Интервал должен быть от 1 до 1440 минут."))
@@ -2773,6 +2781,7 @@ class ManagerApp:
             return
         quality = quality_selection.QualitySelection() if self.auto_mode.get() == "quality" else None
         follow_voice = self.auto_follow_voice.get()
+        keep_awake = os.name == "nt" and self.auto_keep_awake.get()
         cancel = self.auto_cancel = threading.Event()
         self.ping_running = True
         self.auto_button.configure(text=tr("Остановить автовыбор"))
@@ -2780,7 +2789,13 @@ class ManagerApp:
             button.state(["disabled"])
 
         def switch(key, profile, event):
-            self.switch_general(ssh, profile)
+            try:
+                self.switch_general(ssh, profile)
+            except Exception:
+                # The command may have reached Flint before SSH was interrupted.
+                self.auto_current = None
+                self.auto_profile = None
+                raise
             self.root.after(0, self.record_event, event)
             self.auto_current = key
             self.auto_profile = profile
@@ -2788,61 +2803,145 @@ class ManagerApp:
             self.root.after(0, self.engine_var.set, tr("Основной прокси: {0}", engine))
 
         def run():
+            nonlocal ssh, quality
+            connection_errors = (OSError, EOFError, paramiko.SSHException)
+            awake_requested = False
+            error = None
             try:
+                if keep_awake:
+                    awake_requested = set_auto_keep_awake(True)
+                    if not awake_requested:
+                        self.root.after(0, self.log, tr("Windows не удалось удержать от сна. Автовыбор запущен."))
                 while not cancel.is_set():
-                    profiles = {self.profile_key(p): p for sub in list(self.subscriptions)
-                                for p in sub.get("profiles", [])
-                                if not follow_voice or p.get("protocol") != "http"}
-                    delays = {}
-                    for index, (key, profile) in enumerate(profiles.items(), 1):
+                    try:
+                        ssh.check_connection()
+                        result = self.auto_round(ssh, quality, cancel, switch, follow_voice)
                         if cancel.is_set():
                             return
-                        self.root.after(0, self.auto_status.set, tr("Замер {0}/{1}", index, len(profiles)))
-                        try:
-                            delay = ssh.measure_proxy_latency(profile)
-                        except Exception:
-                            continue
-                        delays[key] = delay
-                    if cancel.is_set():
-                        return
-                    if quality is not None:
-                        result = self.quality_round(ssh, profiles, delays, quality, cancel, switch, follow_voice)
-                    elif delays:
-                        key = min(delays, key=delays.get)
-                        profile = profiles[key]
-                        if key != self.auto_current:
-                            switch(key, profile, "proxy_auto")
-                        result = tr("{0} — {1} мс.", profile["name"], format(delays[key], ".0f"))
-                    else:
-                        result = tr("Нет доступных серверов.")
-                    if cancel.is_set():
-                        return
-                    if follow_voice and self.auto_profile is not None and self.auto_profile.get("protocol") != "http":
-                        try:
-                            if self.switch_discord_voice(ssh, self.auto_profile):
-                                self.root.after(0, self.record_event, "proxy_discord")
-                                self.root.after(0, self.log, tr("Discord Voice обновлён: {0}", self.auto_profile["name"]))
-                        except (OSError, TimeoutError, ValueError, RuntimeError, paramiko.SSHException):
-                            self.root.after(0, self.log, tr("Discord Voice не переключился. Повторю в следующем цикле."))
-                            self.root.after(0, self.record_event, "proxy_failed")
-                    self.root.after(0, self.auto_status.set, tr("{0} Следующий замер через {1} мин.", result, interval))
-                    cancel.wait(interval * 60)
+                        self.root.after(0, self.auto_status.set, tr("{0} Следующий замер через {1} мин.", result, interval))
+                        deadline = time.monotonic() + interval * 60
+                        while (remaining := deadline - time.monotonic()) > 0:
+                            if cancel.wait(min(AUTO_SSH_CHECK_SECONDS, remaining)):
+                                return
+                            if time.monotonic() < deadline:
+                                ssh.check_connection()
+                    except connection_errors:
+                        if cancel.is_set():
+                            return
+                        replacement = self.reconnect_auto_router(ssh, cancel)
+                        if replacement is None:
+                            return
+                        ssh = replacement
+                        if quality is not None:
+                            quality = quality_selection.QualitySelection()
             except Exception as exc:
-                reason = tr("Не удалось продолжить замеры или переключить сервер.") if quality else str(exc)
-                self.root.after(0, self.log, tr("Автовыбор остановлен: {0}", reason))
-                self.root.after(0, self.record_event, "proxy_failed")
+                if not self.closing.is_set() and not cancel.is_set():
+                    error = tr("Автовыбор остановлен: {0}", str(exc))
+                    self.root.after(0, self.log, error)
+                    self.root.after(0, self.record_event, "proxy_failed")
             finally:
-                self.root.after(0, finished)
+                if awake_requested:
+                    set_auto_keep_awake(False)
+                if not self.closing.is_set():
+                    self.root.after(0, finished, error)
 
-        def finished():
+        def finished(error):
             self.auto_cancel = None
             self.ping_running = False
             self.auto_button.configure(text=tr("Запустить автовыбор"))
             for button in self.auto_mode_buttons:
                 button.state(["!disabled"])
-            self.auto_status.set(tr("Автовыбор остановлен."))
+            self.auto_status.set(error or tr("Автовыбор остановлен."))
 
         threading.Thread(target=run, daemon=True).start()
+
+    def reconnect_auto_router(self, ssh, cancel):
+        ssh.close()
+        self.root.after(0, self.show_auto_reconnecting)
+        while not cancel.is_set():
+            password = RouterPasswordVault.load() if self.can_reconnect_router else None
+            if not password:
+                raise RuntimeError(tr("Подключись к Flint 2 снова с включённым «Запомнить пароль»."))
+            replacement = None
+            try:
+                replacement = RouterSSH(ssh.host, ssh.username, password, ssh.port,
+                                        trust_prompt=lambda *_: False)
+                replacement.check_connection()
+            except paramiko.AuthenticationException:
+                raise RuntimeError(tr("Роутер не принял логин или пароль.")) from None
+            except (OSError, EOFError, paramiko.SSHException):
+                if replacement is not None:
+                    replacement.close()
+                cancel.wait(AUTO_SSH_RETRY_SECONDS)
+                continue
+            if cancel.is_set() or not self.can_reconnect_router:
+                replacement.close()
+                if cancel.is_set():
+                    return None
+                raise RuntimeError(tr("Подключись к Flint 2 снова с включённым «Запомнить пароль»."))
+            self.ssh = replacement
+            if self.closing.is_set():
+                replacement.close()
+                return None
+            self.root.after(0, self.on_auto_reconnected, replacement)
+            return replacement
+        return None
+
+    def show_auto_reconnecting(self):
+        message = tr("Связь с Flint 2 потеряна. Переподключаюсь…")
+        self.auto_status.set(message)
+        self.status_var.set(tr("Не подключено"))
+        self.status_badge.configure(bg="#E2E9F3", fg="#344C68")
+        self.log(message)
+
+    def on_auto_reconnected(self, ssh):
+        if self.ssh is not ssh or self.closing.is_set():
+            return
+        self.status_var.set(tr("Подключено к {0}", ssh.host))
+        self.status_badge.configure(bg="#DDF5E9", fg="#146445")
+        self.log(tr("Связь с Flint 2 восстановлена. Автовыбор продолжается."))
+        self.reset_overview()
+        self.on_page_changed()
+
+    def auto_round(self, ssh, quality, cancel, switch, follow_voice):
+        profiles = {self.profile_key(p): p for sub in list(self.subscriptions)
+                    for p in sub.get("profiles", [])
+                    if not follow_voice or p.get("protocol") != "http"}
+        delays = {}
+        probe_errors = (OSError, EOFError, ValueError, RuntimeError, paramiko.SSHException)
+        for index, (key, profile) in enumerate(profiles.items(), 1):
+            if cancel.is_set():
+                return ""
+            self.root.after(0, self.auto_status.set, tr("Замер {0}/{1}", index, len(profiles)))
+            try:
+                delays[key] = ssh.measure_proxy_latency(profile)
+            except probe_errors:
+                if not cancel.is_set():
+                    ssh.check_connection()
+        if cancel.is_set():
+            return ""
+        if quality is not None:
+            result = self.quality_round(ssh, profiles, delays, quality, cancel, switch, follow_voice)
+        elif delays:
+            key = min(delays, key=delays.get)
+            profile = profiles[key]
+            if key != self.auto_current:
+                switch(key, profile, "proxy_auto")
+            result = tr("{0} — {1} мс.", profile["name"], format(delays[key], ".0f"))
+        else:
+            result = tr("Нет доступных серверов.")
+        if (not cancel.is_set() and follow_voice and self.auto_profile is not None
+                and self.auto_profile.get("protocol") != "http"):
+            try:
+                if self.switch_discord_voice(ssh, self.auto_profile):
+                    self.root.after(0, self.record_event, "proxy_discord")
+                    self.root.after(0, self.log, tr("Discord Voice обновлён: {0}", self.auto_profile["name"]))
+            except probe_errors:
+                if not cancel.is_set():
+                    ssh.check_connection()
+                    self.root.after(0, self.log, tr("Discord Voice не переключился. Повторю в следующем цикле."))
+                    self.root.after(0, self.record_event, "proxy_failed")
+        return result
 
     def quality_round(self, ssh, profiles, delays, quality, cancel, switch, follow_voice=False):
         current = self.auto_current
@@ -2860,7 +2959,9 @@ class ManagerApp:
             self.root.after(0, self.auto_status.set, tr("Проверяю загрузку {0}/{1}…", index, len(candidates)))
             try:
                 samples[key] = quality_selection.measure(ssh, profiles[key])
-            except (OSError, TimeoutError, ValueError, RuntimeError, paramiko.SSHException):
+            except (OSError, EOFError, ValueError, RuntimeError, paramiko.SSHException):
+                if not cancel.is_set():
+                    ssh.check_connection()
                 samples[key] = None
         if cancel.is_set():
             return ""
@@ -3391,6 +3492,7 @@ exit 1
 
     def close(self) -> None:
         self.closing.set()
+        self.can_reconnect_router = False
         self.cancel_overview_timer()
         if self.tray:
             self.tray.close()
@@ -3402,6 +3504,12 @@ exit 1
         if self.ssh:
             self.ssh.close()
         self.root.destroy()
+
+
+def set_auto_keep_awake(enabled: bool) -> bool:
+    # Windows tracks the request per thread. The auto-select worker sets and releases it.
+    flags = ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if enabled else 0)
+    return bool(ctypes.windll.kernel32.SetThreadExecutionState(ctypes.c_uint(flags)))
 
 
 def main() -> None:

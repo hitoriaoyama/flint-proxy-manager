@@ -1193,6 +1193,30 @@ MESSAGES = {
         "Auto select stopped: {0}",
         "自动选择已停止：{0}",
     ),
+    "Не переводить ПК в сон во время автовыбора": (
+        "Keep the PC awake during Auto Select",
+        "自动选择运行时阻止电脑进入睡眠",
+    ),
+    "Windows не удалось удержать от сна. Автовыбор запущен.": (
+        "Windows could not be kept awake. Auto Select is running.",
+        "无法阻止 Windows 进入睡眠。自动选择已启动。",
+    ),
+    "Подключись к Flint 2 снова с включённым «Запомнить пароль».": (
+        "Reconnect to Flint 2 with Remember password enabled.",
+        "请启用“记住密码”并重新连接 Flint 2。",
+    ),
+    "Роутер не ответил на проверку SSH.": (
+        "The router did not respond to the SSH check.",
+        "路由器未响应 SSH 检查。",
+    ),
+    "Связь с Flint 2 потеряна. Переподключаюсь…": (
+        "Connection to Flint 2 lost. Reconnecting…",
+        "与 Flint 2 的连接已断开。正在重新连接…",
+    ),
+    "Связь с Flint 2 восстановлена. Автовыбор продолжается.": (
+        "Connection to Flint 2 restored. Auto Select is resuming.",
+        "已恢复与 Flint 2 的连接。继续自动选择。",
+    ),
     "Автовыбор остановлен.": (
         "Auto select stopped.",
         "自动选择已停止。",
