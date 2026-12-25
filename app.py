@@ -996,6 +996,7 @@ class ManagerApp:
         self.stats_previous: dict | None = None
         self.stats_previous_time: float | None = None
         self.domains: list[str] = []
+        self.full_vpn_exceptions = tk.StringVar()
         self.file_path_var = tk.StringVar(value="/")
         self.open_file_path: str | None = None
         self.open_file_mode: int | None = None
@@ -1563,7 +1564,7 @@ class ManagerApp:
                 fields["dns"].set(tr("Flint 2 вернул DNS-ответ" if dns_ok else "Flint 2 не вернул DNS-ответ"))
                 if state.mode in ("active", "pending"):
                     if ipv4 is None:
-                        hint = tr("Контрольный запрос не прошёл. Если туннель недоступен, прямой выход клиентов заблокирован.")
+                        hint = tr("Контрольный запрос через туннель не прошёл. Прямой выход доступен только для заданных исключений.")
                     elif not state.exit_ip or ipv4 != state.exit_ip or ipv6:
                         hint = tr("Выход через туннель не подтверждён. Проверь маршрут и IPv6.")
                     else:
@@ -1886,6 +1887,13 @@ class ManagerApp:
             "Для основной, гостевой и IoT-сетей. Импортируй WireGuard .conf или используй сервер, выбранный во вкладке «Серверы». "
             "IPv4 и DNS идут через туннель, внешний IPv6 блокируется. Режим действует до отката или перезагрузки роутера."
         )).pack(anchor="w")
+        exceptions_frame = ttk.LabelFrame(frame, text=tr("Напрямую, в обход полного VPN"), padding=8)
+        exceptions_frame.pack(fill="x", pady=(8, 0))
+        exceptions_entry = ttk.Entry(exceptions_frame, textvariable=self.full_vpn_exceptions)
+        exceptions_entry.pack(fill="x")
+        ttk.Label(exceptions_frame, wraplength=540, text=tr(
+            "Домены или зоны через пробел или запятую, например .ru. Применяется при включении VPN."
+        )).pack(anchor="w", pady=(4, 0))
         status = tk.StringVar()
         ttk.Label(frame, textvariable=status, wraplength=560, justify="left").pack(anchor="w", pady=10)
         actions = ttk.Frame(frame)
@@ -1896,7 +1904,7 @@ class ManagerApp:
         states = {
             "off": tr("Полный VPN выключен."),
             "pending": tr("Полный VPN ждёт подтверждения. Без подтверждения роутер сам вернёт прежний режим."),
-            "active": tr("Полный VPN включён. При обрыве VPN прямой выход клиентов заблокирован."),
+            "active": tr("Полный VPN включён. Прямой выход разрешён для заданных исключений."),
             "degraded": tr("Часть правил полного VPN недоступна. Сделай откат и включи режим заново."),
             "incomplete": tr("Включение не завершилось. Сделай откат."),
         }
@@ -1932,6 +1940,7 @@ class ManagerApp:
 
         def run(action, token=None):
             profile = None
+            exceptions = self.full_vpn_exceptions.get()
             if action in ("wireguard", "server"):
                 if self.auto_cancel is not None or self.ping_running:
                     messagebox.showinfo(title, tr("Сначала останови автовыбор или дождись окончания замера."), parent=dialog)
@@ -1940,6 +1949,7 @@ class ManagerApp:
                     messagebox.showinfo(title, tr("Сначала отключи прежний постоянный сервер."), parent=dialog)
                     return
                 try:
+                    full_vpn.parse_exceptions(exceptions)
                     if action == "wireguard":
                         filename = filedialog.askopenfilename(parent=dialog, filetypes=[("WireGuard", "*.conf")])
                         if not filename:
@@ -1962,6 +1972,7 @@ class ManagerApp:
             clear_timer()
             for button in buttons.values():
                 button.state(["disabled"])
+            exceptions_entry.state(["disabled"])
             confirm_button.pack_forget()
             dialog.protocol("WM_DELETE_WINDOW", lambda: None)
             status.set(tr("Идёт операция. Дождись завершения…"))
@@ -1985,7 +1996,7 @@ class ManagerApp:
                             "route": connection_status.route_signature(previous),
                             "checks": previous_checks.availability(),
                         }
-                        activation, _ = full_vpn.start(ssh, profile, baseline)
+                        activation, _ = full_vpn.start(ssh, profile, baseline, exceptions)
                         events.append(("vpn_pending", activation))
                     elif action == "confirm":
                         full_vpn.confirm(ssh, token)
@@ -2073,6 +2084,7 @@ class ManagerApp:
             for key, button in buttons.items():
                 enabled = key == "status" or (mode == "off" if key != "rollback" else mode != "off")
                 button.state(["!disabled" if enabled else "disabled"])
+            exceptions_entry.state(["!disabled" if mode == "off" else "disabled"])
             if mode == "pending":
                 if deadline and deadline > time.monotonic():
                     update_timer(deadline)

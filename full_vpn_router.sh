@@ -7,6 +7,10 @@ table=21882
 priority=15
 nft_table=flint_full_vpn
 legacy_chain=FPM_FULL_VPN
+direct_set=fpm_vpn_direct
+direct_mark=0x1000000
+direct_priority=14
+dns_port=55353
 phase=$state/phase
 expiry_record=/tmp/flint-full-vpn.expired
 expiry_baseline=/tmp/flint-full-vpn.expired-baseline
@@ -30,6 +34,14 @@ client_running() {
         tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$state/profile"
 }
 
+exception_dns_running() {
+    [ -s "$state/dns_pid" ] || return 1
+    dns_pid=$(cat "$state/dns_pid")
+    case "$dns_pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$dns_pid/cmdline" ] &&
+        tr '\000' '\n' < "/proc/$dns_pid/cmdline" | grep -Fxq "$state/dns.conf"
+}
+
 cleanup() {
     set +e
     if [ -f "$state/owned" ]; then
@@ -40,6 +52,12 @@ cleanup() {
             done
             iptables -w -D FORWARD -i "$dev" -o "$vpn" -j ACCEPT 2>/dev/null
             iptables -w -D FORWARD -i "$vpn" -o "$dev" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null
+            if [ -f "$state/direct_owned" ]; then
+                for proto in udp tcp; do
+                    iptables -w -D INPUT -i "$dev" -p "$proto" --dport "$dns_port" \
+                        -m conntrack --ctstate DNAT --ctorigdstport 53 -j ACCEPT 2>/dev/null
+                done
+            fi
         done
         iptables -w -t mangle -D FORWARD -o "$vpn" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null
         for kind in nat mangle; do
@@ -47,6 +65,14 @@ cleanup() {
             iptables -w -t "$kind" -X "$legacy_chain" 2>/dev/null
         done
         ip -4 rule del priority "$priority" oif "$vpn" lookup "$table" 2>/dev/null
+        if [ -f "$state/direct_owned" ]; then
+            ip -4 rule del priority "$direct_priority" fwmark "$direct_mark/$direct_mark" lookup main 2>/dev/null
+            conntrack -D -f ipv4 --mark "$direct_mark/$direct_mark" >/dev/null 2>&1
+            if exception_dns_running; then kill "$dns_pid" 2>/dev/null; fi
+            if ipset list -n "$direct_set" >/dev/null 2>&1; then
+                ipset destroy "$direct_set" 2>/dev/null || return 1
+            fi
+        fi
         [ ! -f "$state/subnets" ] || clear_dns_mappings
         # Remove NAT mappings created by this interface before opening direct routing.
         if [ -f "$state/address" ]; then
@@ -60,7 +86,8 @@ cleanup() {
         fi
     fi
     rm -f "$state/profile" "$state/manage" "$state/phase" "$state/deadline" "$state/baseline" "$state/interfaces" \
-          "$state/owned" "$state/token" "$state/filter" "$state/exit_ip" "$state/address" "$state/subnets" "$state/client_pid" "$state/engine"
+          "$state/owned" "$state/token" "$state/filter" "$state/exit_ip" "$state/address" "$state/subnets" "$state/client_pid" "$state/engine" \
+          "$state/exceptions" "$state/direct_owned" "$state/dns.conf" "$state/dns_pid"
     rmdir "$state"
 }
 
@@ -73,6 +100,18 @@ healthy() {
     ip -4 route show table "$table" | grep -q "^default dev $vpn" &&
     nft list table inet "$nft_table" >/dev/null 2>&1 &&
     ip link show up dev "$vpn" | grep -q . || return 1
+    if [ -s "$state/exceptions" ]; then
+        exception_dns_running && ipset list -n "$direct_set" >/dev/null 2>&1 &&
+        ip -4 rule show | grep -Fq "fwmark $direct_mark/$direct_mark lookup main" &&
+        iptables -w -t mangle -C "$legacy_chain" -m set --match-set "$direct_set" dst \
+            -p tcp --syn ! -d 1.1.1.1 -j MARK --set-xmark "$direct_mark/$direct_mark" 2>/dev/null || return 1
+        for dev in $(cat "$state/interfaces"); do
+            for proto in udp tcp; do
+                iptables -w -C INPUT -i "$dev" -p "$proto" --dport "$dns_port" \
+                    -m conntrack --ctstate DNAT --ctorigdstport 53 -j ACCEPT 2>/dev/null || return 1
+            done
+        done
+    fi
     for dev in $(cat "$state/interfaces"); do
         ip -4 rule show | grep -Fq "iif $dev lookup $table" &&
         iptables -w -C FORWARD -i "$dev" -o "$vpn" -j ACCEPT 2>/dev/null &&
@@ -143,6 +182,11 @@ nft list table inet "$nft_table" >/dev/null 2>&1 && preflight
 for kind in nat mangle; do
     iptables -w -t "$kind" -S "$legacy_chain" >/dev/null 2>&1 && preflight
 done
+if [ -s "$state/exceptions" ]; then
+    command -v ipset >/dev/null && command -v dnsmasq >/dev/null || preflight
+    ipset list -n "$direct_set" >/dev/null 2>&1 && preflight
+    ip -4 rule show | grep -Eq "^$direct_priority:" && preflight
+fi
 
 # Include all stock local networks even when the guest and IoT bridges are down.
 : > "$state/interfaces"
@@ -211,19 +255,68 @@ curl -q -4 --noproxy '*' --interface "$vpn" --connect-timeout 8 --max-time 12 \
     awk -F= '/^ip=[0-9.]+$/ {print $2}' > "$state/exit_ip"
 [ -s "$state/exit_ip" ] || { echo PROBE; exit 1; }
 
+dns_target="dnat ip to $dns"
+direct_forward=""
+direct_input=""
+restore_direct_mark=""
+if [ -s "$state/exceptions" ]; then
+    exceptions_failed() { echo EXCEPTIONS; exit 1; }
+    ip -4 route get "$dns" oif "$vpn" | grep -q "dev $vpn" || exceptions_failed
+    ipset create "$direct_set" hash:ip family inet timeout 600 || exceptions_failed
+    touch "$state/direct_owned"
+    cat > "$state/dns.conf" <<EOF
+port=$dns_port
+no-resolv
+no-hosts
+server=$dns@$vpn
+max-ttl=300
+max-cache-ttl=300
+EOF
+    while IFS= read -r domain || [ -n "$domain" ]; do
+        printf 'ipset=/%s/%s\n' "$domain" "$direct_set" >> "$state/dns.conf"
+    done < "$state/exceptions"
+    dnsmasq --test -C "$state/dns.conf" >&2 || exceptions_failed
+    (
+        trap '' HUP
+        exec 9>&-
+        exec dnsmasq --keep-in-foreground -C "$state/dns.conf" --pid-file="$state/dns_pid"
+    ) </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" > "$state/dns_pid"
+    sleep 1
+    exception_dns_running || exceptions_failed
+    ip -4 rule add priority "$direct_priority" fwmark "$direct_mark/$direct_mark" lookup main || exceptions_failed
+    dns_target="redirect to :$dns_port"
+    wan_dev=$(ip -4 route get 1.1.1.1 | awk 'NR == 1 {for (i=1; i<NF; i++) if ($i == "dev") {print $(i+1); exit}}')
+    case "$wan_dev" in ""|*[!a-zA-Z0-9._-]*) exceptions_failed ;; esac
+    direct_forward="iifname { \"br-lan\", \"br-guest\", \"br-iot\" } oifname \"$wan_dev\" meta nfproto ipv4 meta mark & $direct_mark != 0 counter return"
+    direct_input="
+        iifname { \"br-lan\", \"br-guest\", \"br-iot\" } meta nfproto ipv4 ct status dnat meta l4proto { tcp, udp } th dport $dns_port return
+        tcp dport $dns_port drop
+        udp dport $dns_port drop"
+    restore_direct_mark="
+    chain restore_direct_mark {
+        type filter hook prerouting priority -145; policy accept;
+        iifname { \"br-lan\", \"br-guest\", \"br-iot\" } meta nfproto ipv4 ct direction original meta mark & $direct_mark != 0 ct mark set ct mark | $direct_mark
+        iifname { \"br-lan\", \"br-guest\", \"br-iot\" } meta nfproto ipv4 ct direction original ct mark & $direct_mark != 0 meta mark set meta mark | $direct_mark
+    }"
+fi
+
 # nft chains have separate ownership and survive a firewall3 reload.
 # Legacy ACCEPTs cannot override a drop in this forwarding hook.
 cat > "$state/filter" <<EOF
 table inet $nft_table {
+    $restore_direct_mark
     chain forward {
         type filter hook forward priority -25; policy accept;
         iifname { "br-lan", "br-guest", "br-iot" } oifname { "br-lan", "br-guest", "br-iot" } return
         iifname { "br-lan", "br-guest", "br-iot" } meta nfproto ipv6 counter drop
+        $direct_forward
         iifname { "br-lan", "br-guest", "br-iot" } oifname != "$vpn" counter drop
     }
     chain input {
         type filter hook input priority -25; policy accept;
         iifname "$vpn" ct state new counter drop
+        $direct_input
         iifname { "br-lan", "br-guest", "br-iot" } udp dport 53 counter drop
         iifname { "br-lan", "br-guest", "br-iot" } tcp dport 53 counter drop
         iifname { "br-lan", "br-guest", "br-iot" } ct status dnat counter drop
@@ -231,10 +324,10 @@ table inet $nft_table {
     }
     chain dns_redirect {
         type nat hook prerouting priority -105; policy accept;
-        iifname { "br-lan", "br-guest", "br-iot" } meta nfproto ipv4 udp dport 53 dnat ip to $dns
-        iifname { "br-lan", "br-guest", "br-iot" } meta nfproto ipv4 tcp dport 53 dnat ip to $dns
+        iifname { "br-lan", "br-guest", "br-iot" } meta nfproto ipv4 udp dport 53 $dns_target
+        iifname { "br-lan", "br-guest", "br-iot" } meta nfproto ipv4 tcp dport 53 $dns_target
     }
-    chain masquerade {
+    chain tunnel_snat {
         type nat hook postrouting priority 95; policy accept;
         oifname "$vpn" meta nfproto ipv4 masquerade
     }
@@ -257,6 +350,12 @@ nft -f "$state/filter"
 
 for kind in nat mangle; do
     iptables -w -t "$kind" -N "$legacy_chain"
+    if [ "$kind" = mangle ] && [ -f "$state/direct_owned" ]; then
+        iptables -w -t mangle -A "$legacy_chain" -m set --match-set "$direct_set" dst \
+            -p tcp --syn ! -d 1.1.1.1 -j MARK --set-xmark "$direct_mark/$direct_mark"
+        iptables -w -t mangle -A "$legacy_chain" -m set --match-set "$direct_set" dst \
+            ! -p tcp ! -d 1.1.1.1 -m conntrack --ctstate NEW -j MARK --set-xmark "$direct_mark/$direct_mark"
+    fi
     iptables -w -t "$kind" -A "$legacy_chain" -j ACCEPT
 done
 
@@ -280,6 +379,12 @@ for dev in $(cat "$state/interfaces"); do
     ip -4 rule add priority "$priority" iif "$dev" lookup "$table"
     iptables -w -I FORWARD 1 -i "$dev" -o "$vpn" -j ACCEPT
     iptables -w -I FORWARD 1 -i "$vpn" -o "$dev" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    if [ -f "$state/direct_owned" ]; then
+        for proto in udp tcp; do
+            iptables -w -I INPUT 1 -i "$dev" -p "$proto" --dport "$dns_port" \
+                -m conntrack --ctstate DNAT --ctorigdstport 53 -j ACCEPT
+        done
+    fi
 done
 
 clear_dns_mappings

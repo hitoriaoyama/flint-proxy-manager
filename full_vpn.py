@@ -14,6 +14,26 @@ from localization import tr
 STATE = "/tmp/flint-full-vpn"
 SCRIPT = Path(__file__).with_name("full_vpn_router.sh")
 
+def parse_exceptions(text):
+    """Convert domain and zone suffixes into dnsmasq-compatible names."""
+    domains = set()
+    for value in re.split(r"[,\s]+", text.strip()):
+        if not value:
+            continue
+        try:
+            name = value.removeprefix("*.").removeprefix(".").removesuffix(".")
+            name = name.encode("idna").decode("ascii").lower()
+        except UnicodeError:
+            name = ""
+        if (len(name) > 253 or not any(c.isalpha() for c in name.split(".")[-1])
+                or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label)
+                           for label in name.split("."))):
+            raise ValueError(tr("Недопустимое исключение VPN: {0}. Введи домен или зону, например .ru.", value))
+        domains.add(name)
+    if len(domains) > 128:
+        raise ValueError(tr("Можно указать до 128 исключений VPN."))
+    return sorted(domains)
+
 
 @dataclass(frozen=True)
 class Profile:
@@ -124,6 +144,7 @@ def _run(result):
             "PREFLIGHT": "Роутер не прошёл проверку совместимости. Проверь прошивку Flint 2 и отключи аппаратное ускорение.",
             "PROBE": "Туннель не открыл контрольный HTTPS-сайт. Прежняя маршрутизация сохранена.",
             "ENGINE": "Не удалось запустить TUN-клиент. Проверь профиль и версию клиента на роутере.",
+            "EXCEPTIONS": "Не удалось настроить исключения полного VPN. Проверь поддержку dnsmasq и ipset на роутере.",
             "BUSY": "Полный VPN уже запущен или переключается. Проверь состояние и при необходимости сделай откат.",
             "CHANGED": "Не удалось подтвердить режим. Проверь состояние и при необходимости сделай откат.",
         }
@@ -138,19 +159,21 @@ elif [ -d {STATE} ]; then echo incomplete
 else echo off; fi'''))
 
 
-def start(ssh, profile, baseline):
+def start(ssh, profile, baseline, exceptions=""):
+    domains = parse_exceptions(exceptions)
     text = SCRIPT.read_text(encoding="utf-8")
     token = uuid.uuid4().hex
     # Send credentials over SSH input, never as command arguments.
     installer = f'''set -eu
 umask 077
 if ! mkdir {STATE}; then echo BUSY; exit 1; fi
-trap 'rm -f {STATE}/profile {STATE}/manage {STATE}/baseline; rmdir {STATE}' EXIT
+trap 'rm -f {STATE}/profile {STATE}/manage {STATE}/baseline {STATE}/exceptions; rmdir {STATE}' EXIT
 cat > {STATE}/profile
 cat > {STATE}/manage <<'FLINT_FULL_VPN_SCRIPT'
 {text}
 FLINT_FULL_VPN_SCRIPT
 printf '%s' {shlex.quote(json.dumps(baseline, ensure_ascii=True))} > {STATE}/baseline
+printf '%s' {shlex.quote(chr(10).join(domains))} > {STATE}/exceptions
 chmod 700 {STATE}/manage
 trap - EXIT
 exec /bin/sh {STATE}/manage start {shlex.join([token, profile.address, profile.dns, str(profile.mtu), profile.engine])}
@@ -207,9 +230,15 @@ tables=$(nft list tables) || exit 1
 printf '%s\n' "$tables" | grep -Fxq 'table inet flint_full_vpn' && exit 1
 forward=$(iptables -w -S FORWARD) || exit 1
 printf '%s\n' "$forward" | grep -q 'fpmvpn0' && exit 1
+input=$(iptables -w -S INPUT) || exit 1
+printf '%s\n' "$input" | grep -Eq -- '--dport 55353 .*--ctorigdstport 53' && exit 1
 for kind in nat mangle; do
     iptables -w -t "$kind" -S FPM_FULL_VPN >/dev/null 2>&1 && exit 1
 done
+ip -4 rule show | grep -Eq '^14:.*fwmark 0x1000000(/0x1000000)?[[:space:]]+lookup main' && exit 1
+if command -v ipset >/dev/null; then
+    ipset list -n fpm_vpn_direct >/dev/null 2>&1 && exit 1
+fi
 exit 0
 """, timeout=8)
     return code == 0
