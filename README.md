@@ -17,7 +17,7 @@ The interface supports Russian, English, Simplified Chinese, and Japanese. To ch
 3. Double-click `run.bat`.
 4. Enter the router address, username, and password. Optionally select **Remember password**. After a successful login, the password is saved using Windows DPAPI for the current Windows account and filled in next time. Unchecking the box deletes the saved copy. The first SSH connection displays the router host-key fingerprint for you to trust.
 
-The app expects the router's existing Flint 2 setup: Xray at `/usr/bin/xray`, the `xray-discord` service, and proxy scripts under `/opt/proxy-rules`.
+After connecting to a factory-reset Flint 2, open **Routing setup** and click **Set up router**. The app can also use an existing compatible routing setup.
 
 The **Statistics** tab reads CPU usage, memory, load averages, uptime, `/overlay` storage, receive/transmit rates for WAN and `br-lan`, and service status including zapret when installed. Auto-refresh runs every five seconds while this page is open and the window is visible. These are read-only checks and counters.
 
@@ -85,13 +85,17 @@ Subscription URLs and cached server profiles are saved on the PC in `%APPDATA%\F
 
 Add subscriptions in the **Subscriptions** tab. Keep several at once, update selected subscriptions or all of them, then select subscriptions and click **Show servers from selected subscriptions**. Cached server lists remain available offline until refreshed. Removing a subscription also removes its local cached profiles.
 
-Xray profiles are validated by the router's Xray binary before replacing the active config; if the service fails to restart, the app restores its backup. Hysteria 2 keeps the existing router-side listeners and restores the prior config if startup fails.
+Xray profiles are validated by the router's Xray binary before replacing the active config. Hysteria 2 keeps the existing router-side listeners. The app restores the previous profile if startup or the routing switch fails.
 
 ## Restore routing on Flint 2
 
 After connecting over SSH, open **Routing Setup**. The app lists any missing components or reports that everything required is already installed. On a configured router, click **Save recovery kit to PC** to save the proxy clients, services, rules, and current configuration in an encrypted file under `%APPDATA%\FlintProxyManager`. Save a new kit after changing servers or domains.
 
-After a factory reset, complete the router's initial setup, set an administrator password, connect over SSH, and click **Install missing components**. The kit is tied to the same GL-MT6000, firmware version, and Windows account. The app uses the firmware's built-in components, restores services, and restarts DNS without downloading packages. Configure Wi-Fi and WAN separately. If the router's SSH host key changed after the reset, verify the new fingerprint through a trusted connection before updating its entry in `known_hosts`.
+On a stock Flint 2 running GL.iNet 4.9.x, connect over SSH as root and click **Set up router**. The app installs verified ARM64 clients, installs missing redsocks and ipset packages, and prepares DNS, selective routing, and service startup. The firmware must provide dnsmasq with ipset, TUN, and WireGuard support. The app disables hardware acceleration and briefly restarts DNS during setup. Choose an available server in the setup window to activate routing and test the proxy. You can also choose a server later under **Servers**. The setup window reports component readiness, server selection, and the DNS and HTTPS probe results separately.
+
+**Download Xray and Hysteria 2 to PC** caches verified client and package files. With these files cached, the PC can perform setup over SSH while the router has no external internet connection. Service and DNS changes are rolled back if setup fails. Installed dependencies can be reused on retry. **Restore from recovery kit** adds missing saved domains to the router's current list. The setup window shows the kit's date and how many domains it can restore.
+
+After a factory reset, set an administrator password, connect over SSH, and click **Set up router**. If you have a compatible kit, click **Restore from recovery kit** to recover saved domains. To restore missing service files and saved proxy profiles from a kit, use **Restore from recovery kit** before running the new setup. The kit is tied to the same GL-MT6000, firmware version, and Windows account. Configure Wi-Fi and WAN separately. If the router's SSH host key changed after the reset, verify the new fingerprint through a trusted connection before updating its entry in `known_hosts`.
 
 ### Back up Flint 2 before changing firmware
 
@@ -114,6 +118,12 @@ Under **Auto Select**, pin a server and click **Test pinned server speed**. The 
 
 If both download rates are low, try a different pinned server or compare another destination. If the router is consistently much faster than the PC, check the connection to Flint 2 and repeat over Ethernet if possible. These are single downloads to one destination. Results can vary between runs. The separate latency check in **Servers** does not download a large file.
 
+## Open Windows programs through the pinned server
+
+Under **Auto Select**, pin a server, then choose **Open program (.exe)…**. Select the program and save a Proxifier profile. In [Proxifier for Windows](https://www.proxifier.com/docs/win-v4/), load it with **File → Load Profile**. This switches your active Proxifier profile, so keep your usual profile to switch back later. Exit the selected program if already running. Confirm the profile is loaded in Flint Proxy Manager and click **Launch program**.
+
+The generated rule matches the chosen executable for TCP. Other executables are left on the default direct rule. For a launcher that starts a different executable, choose the actual program or add a separate Proxifier rule. UDP is outside the scope of the pinned proxy. If Windows requires administrator privileges to launch the program, the app offers to request elevation via UAC. Check that Proxifier handles the elevated process before relying on the rule for an installer.
+
 ## Route a virtual machine through a fixed server
 
 1. Select the server in **Servers**, then open **Auto Select → Export VM tunnel…**. Choose the guest OS and save the JSON. You can export without connecting to Flint 2. For Hysteria 2 with a hostname, enter its actual IPv4 or IPv6 address so the client can reach it without routing its own connection into the tunnel.
@@ -128,7 +138,7 @@ The guest connects directly to the exported server and keeps that profile when F
 1. Connect the app to Flint 2 over its local network and open **Full VPN…**.
    - To send selected destinations directly, enter domains or suffixes such as `.ru` in **Direct access outside Full VPN** before starting the tunnel. Separate entries with spaces or commas. To edit the list during an active session, restore previous routing and start again.
    - Choose **From WireGuard file…** to import a single-peer WireGuard profile with an IPv4 interface address and `0.0.0.0/0` in AllowedIPs.
-   - Choose **Use selected server** to start a separate TUN client on the router with the profile selected in **Servers**. This supports Hysteria 2 and Xray profiles for VLESS, VMess, Trojan and Shadowsocks. It requires a working TUN device and a compatible client already installed on the router. WireGuard support does not require either proxy client.
+   - Choose **Use selected server** to start a separate Xray TUN client on the router with the profile selected in **Servers**. For a Hysteria 2 profile, Xray uses a separate Hysteria 2 client on the router over a loopback SOCKS port. VLESS, VMess, Trojan and Shadowsocks profiles use Xray directly. This requires a working TUN device and the corresponding clients installed on the router. WireGuard support does not require either proxy client.
 2. The router probes the tunnel before changing client routing. The app checks internet access from this PC and offers to keep the new mode. If confirmation does not reach the router within 90 seconds, it restores previous routing.
 3. Choose **Restore previous routing** to turn the mode off. A router reboot also restores ordinary routing. Closing the app after confirmation leaves the mode on.
 

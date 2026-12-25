@@ -2,6 +2,8 @@
 import hashlib
 import io
 import os
+import posixpath
+import re
 import tarfile
 import tempfile
 import uuid
@@ -10,10 +12,16 @@ from pathlib import Path
 
 from localization import tr
 
-from routing_recovery import FILES, SERVICES, checked, identity
+from routing_recovery import FILES, OPTIONAL_FILES, SERVICES, checked, identity
 
 MAGIC = b'FLINT-BACKUP-1\x00'
 LIMIT = 160 * 1024 * 1024
+EXTRA_ROUTING_FILES = ("etc/firewall.matepad-proxy",)
+LIBEVENT_LINK = "usr/lib/libevent_core-2.1.so.7"
+LIBEVENT_TARGET = re.compile(r"libevent_core-2\.1\.so\.7\.[0-9]+\.[0-9]+$")
+SERVICE_LINK = re.compile(r"etc/rc\.d/[SK][0-9]{2}(" + "|".join(SERVICES) + r")$")
+SYSTEM_LINKS = {"etc/samba/smb.conf": "/var/etc/smb.conf"}
+REPEATED_SYSUPGRADE_FILES = {"etc/uhttpd.crt", "etc/uhttpd.key"}
 
 
 def download(ssh, path):
@@ -27,28 +35,97 @@ def download(ssh, path):
         return data
 
 
-def size_and_check(data, system):
+def size_and_check(data, system, *, external_libevent=False):
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
-        members = archive.getmembers()
-        names = {m.name.removeprefix('./') for m in members}
-        if any(n.startswith('/') or '..' in n.split('/') for n in names):
-            raise ValueError(tr("Небезопасный путь в архиве."))
-        if system and 'etc/config/network' not in names:
-            raise ValueError(tr("В архиве отсутствуют настройки сети."))
-        return sum(m.size for m in members)
+        members = {}
+        size = 0
+        for member in archive:
+            name = member.name.removeprefix('./')
+            if not name or posixpath.normpath(name) != name or name.startswith('/') or '..' in name.split('/'):
+                raise ValueError(tr("Небезопасный путь в архиве."))
+            if name in members:
+                # GL.iNet's sysupgrade lists these files twice. Accept identical
+                # regular copies only.
+                prior = members[name]
+                if (system and name in REPEATED_SYSUPGRADE_FILES and prior.isfile() and member.isfile()
+                        and prior.size == member.size <= 1024 * 1024
+                        and archive.extractfile(prior).read() == archive.extractfile(member).read()):
+                    continue
+                raise ValueError(tr("Архив содержит повторяющиеся записи или слишком много файлов."))
+            if len(members) >= 10000:
+                raise ValueError(tr("Архив содержит повторяющиеся записи или слишком много файлов."))
+            if system:
+                allowed = member.isfile() or member.isdir()
+                if member.issym():
+                    # Preserve known OpenWrt links and ordinary relative sysupgrade links.
+                    resolved = posixpath.normpath(posixpath.join(posixpath.dirname(name), member.linkname))
+                    allowed = (SYSTEM_LINKS.get(name) == member.linkname or
+                               (not resolved.startswith(('/', '../')) and resolved != '..' and bool(member.linkname)))
+            else:
+                service = SERVICE_LINK.fullmatch(name)
+                allowed = member.isfile() and name in (*FILES, *OPTIONAL_FILES, *EXTRA_ROUTING_FILES)
+                if name.startswith("usr/lib/") and LIBEVENT_TARGET.fullmatch(name.removeprefix("usr/lib/")):
+                    allowed = member.isfile() and member.size > 0
+                if name == LIBEVENT_LINK and member.issym():
+                    allowed = LIBEVENT_TARGET.fullmatch(member.linkname) is not None
+                if service:
+                    allowed = member.issym() and member.linkname in {
+                        f"../init.d/{service[1]}", f"/etc/init.d/{service[1]}",
+                    }
+            if not allowed:
+                raise ValueError(tr("Архив содержит недопустимую запись: {0}.", name))
+            members[name] = member
+            size += member.size
+            if size > LIMIT:
+                raise ValueError(tr("Распакованная копия превышает предел 160 МБ."))
+        for name in members:
+            parent = posixpath.dirname(name)
+            while parent:
+                if parent in members and not members[parent].isdir():
+                    raise ValueError(tr("Небезопасный путь в архиве."))
+                parent = posixpath.dirname(parent)
+        if system:
+            for name in ('etc/config/network', 'etc/config/firewall'):
+                member = members.get(name)
+                if member is None or not member.isfile() or not member.size:
+                    raise ValueError(tr("Архив не содержит обязательный файл: {0}.", name))
+            for name, member in members.items():
+                if (name.startswith('etc/config/wireguard') or name == 'etc/config/dhcp') and not member.isfile():
+                    raise ValueError(tr("Архив не содержит обязательный файл: {0}.", name))
+        else:
+            library = members.get(LIBEVENT_LINK)
+            if library and library.issym() and "usr/lib/" + library.linkname not in members and not external_libevent:
+                raise ValueError(tr("В копии отсутствует библиотека libevent для redsocks."))
+        return size
 
 
 def capture(ssh, filename, crypt):
     ident = identity(ssh)
     tmp = '/tmp/flint-backup-' + uuid.uuid4().hex
-    configs = ' '.join(FILES)
+    configs = ' '.join((*FILES, *OPTIONAL_FILES, *EXTRA_ROUTING_FILES))
     links = ' '.join('/etc/rc.d/[SK][0-9][0-9]' + s for s in SERVICES)
     try:
         checked(ssh.run(f'''set -e; umask 077; mkdir {tmp}; cd /
             sysupgrade -b {tmp}/settings.tgz
             set --
-            for f in {configs} {links}; do
+            for f in {configs}; do
                 if [ -f "$f" ] || [ -L "$f" ]; then set -- "$@" "${{f#/}}"; fi
+            done
+            for f in {links}; do
+                if [ -L "$f" ]; then set -- "$@" "${{f#/}}"; fi
+            done
+            for f do
+                case "$f" in
+                    etc/rc.d/*) ;;
+                    {LIBEVENT_LINK})
+                        if [ -L "$f" ]; then
+                            target=$(readlink "$f")
+                            printf '%s\n' "$target" | grep -Eq '{LIBEVENT_TARGET.pattern}'
+                            test -s "usr/lib/$target" && test ! -L "usr/lib/$target"
+                            set -- "$@" "usr/lib/$target"
+                        fi ;;
+                    *) if [ -L "$f" ]; then echo "Unexpected symlink: $f" >&2; exit 1; fi ;;
+                esac
             done
             tar -czf {tmp}/routing.tgz "$@"
             opkg list-installed > {tmp}/packages.txt
@@ -90,7 +167,13 @@ def restore(ssh, filename, crypt):
             raise ValueError(tr("Нужен тот же Flint 2 с исходной прошивкой: ") + ' / '.join(saved.splitlines()[:3]))
         archives = {n: z.read(n) for n in ('settings.tgz', 'routing.tgz')}
         packages = z.read('packages.txt').decode().splitlines()
-    needed = sum(size_and_check(d, n == 'settings.tgz') for n, d in archives.items())
+    settings_size = size_and_check(archives['settings.tgz'], True)
+    with tarfile.open(fileobj=io.BytesIO(archives['routing.tgz']), mode='r:gz') as archive:
+        library = next((m for m in archive if m.name.removeprefix('./') == LIBEVENT_LINK), None)
+    # Older backups stored just the link. They are usable when the target is already installed.
+    external = bool(library and library.issym() and LIBEVENT_TARGET.fullmatch(library.linkname)
+                    and ssh.run(f"test -s /usr/lib/{library.linkname}")[0] == 0)
+    needed = settings_size + size_and_check(archives['routing.tgz'], False, external_libevent=external)
     tmp = '/tmp/flint-restore-' + uuid.uuid4().hex
     checked(ssh.run(f'umask 077; mkdir {tmp}'))
     try:

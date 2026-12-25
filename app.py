@@ -13,6 +13,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import tkinter as tk
@@ -24,8 +25,10 @@ import desktop_ui
 from event_history import EventHistory, MESSAGES as EVENT_MESSAGES
 import factory_region
 import full_vpn
+import proxifier_profile
 import quality_selection
 import router_backup
+import routing_bootstrap
 import routing_recovery
 from ctypes import wintypes
 from datetime import datetime, timezone
@@ -52,6 +55,7 @@ DOMAIN_BEGIN = "# BEGIN FLINT PROXY MANAGER"
 DOMAIN_END = "# END FLINT PROXY MANAGER"
 AI_IPSET_SUFFIX = "/ai_proxy"
 JAPAN_DOMAIN_SUFFIX = "jp"
+YOUTUBE_DOMAINS = {"googlevideo.com", "youtube.com", "youtubei.googleapis.com", "youtube.googleapis.com", "ytimg.com"}
 AUTO_SSH_CHECK_SECONDS = 15
 AUTO_SSH_RETRY_SECONDS = 10
 ES_CONTINUOUS = 0x80000000
@@ -430,10 +434,12 @@ class RouterSSH:
             )
             status, out, err = self.run_with_input(command, config.encode("utf-8"), timeout=35)
             if status:
-                raise RuntimeError((err or out).strip() or tr("Hysteria не вернула результат проверки."))
+                if "timeout" in (err + out).lower():
+                    raise RuntimeError(tr("Hysteria 2 не ответила за время замера."))
+                raise RuntimeError(tr("Hysteria не вернула результат проверки."))
             samples = [float(line.strip()) for line in out.splitlines() if re.fullmatch(r"\d+(?:\.\d+)?", line.strip())]
             if len(samples) != 3:
-                raise RuntimeError(tr("Hysteria не вернула три успешных замера: ") + out.strip()[:240])
+                raise RuntimeError(tr("Туннель не вернул три успешных замера."))
             samples.sort()
             return samples[1]
         elif isinstance(profile.get("outbound"), dict):
@@ -483,7 +489,9 @@ class RouterSSH:
         )
         status, out, err = self.run_with_input(command, config.encode("utf-8"), timeout=40)
         if status:
-            raise RuntimeError((err or out).strip() or tr("Не удалось провести замер через прокси."))
+            if re.search(r"timeout|timed out", err + out, re.IGNORECASE):
+                raise RuntimeError(tr("Xray не ответил за время замера."))
+            raise RuntimeError(tr("Не удалось провести замер через прокси."))
         try:
             samples = [float(line.strip()) * 1000 for line in out.splitlines() if re.fullmatch(r"\d+(?:\.\d+)?", line.strip())]
         except ValueError as exc:
@@ -843,13 +851,13 @@ def discord_config(profile: dict) -> str:
     return json.dumps(config, ensure_ascii=False, indent=2)
 
 
-def general_config(profile: dict) -> str:
+def general_config(profile: dict, listen: str = "0.0.0.0") -> str:
     outbound = json.loads(json.dumps(profile["outbound"]))
     outbound["tag"] = "proxy"
     config = {
         "log": {"loglevel": "warning"},
         "inbounds": [{
-            "listen": "0.0.0.0", "port": 10808, "protocol": "socks",
+            "listen": listen, "port": 10808, "protocol": "socks",
             "settings": {"auth": "noauth", "udp": True},
         }],
         "outbounds": [outbound, {"protocol": "freedom", "settings": {}, "tag": "direct"}],
@@ -970,6 +978,10 @@ def parse_router_stats(raw: str) -> dict:
     }
 
 
+class ProfileRollbackError(RuntimeError):
+    """The router could not confirm the previous profile is running."""
+
+
 class ManagerApp:
     def __init__(self, root: tk.Tk, language: str = "ru"):
         self.root = root
@@ -996,6 +1008,7 @@ class ManagerApp:
         self.stats_previous: dict | None = None
         self.stats_previous_time: float | None = None
         self.domains: list[str] = []
+        self.domain_baseline: set[str] = set()
         self.full_vpn_exceptions = tk.StringVar()
         self.file_path_var = tk.StringVar(value="/")
         self.open_file_path: str | None = None
@@ -1051,6 +1064,7 @@ class ManagerApp:
         self.auto_profile = None
         self.pinned = None
         self.pinned_watch = None
+        self.pinned_deadline = None
         appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
         self.event_history = EventHistory(os.path.join(appdata, "FlintProxyManager", "events.json"))
         self.vpn_expiry_seen = {row['id'] for row in self.event_history.items
@@ -1150,7 +1164,19 @@ class ManagerApp:
         ttk.Button(fixed, text=tr("Закрепить выбранный во вкладке «Серверы»"), command=self.start_pinned).pack(anchor="w")
         self.fixed_label = tk.StringVar(value=tr("Для приложений с поддержкой SOCKS5."))
         ttk.Label(fixed, textvariable=self.fixed_label).pack(anchor="w", pady=4)
+        lifetime = ttk.Frame(fixed)
+        lifetime.pack(fill="x", pady=4)
+        self.pinned_minutes = tk.StringVar(value="0")
+        ttk.Label(lifetime, text=tr("Отключить через (мин., 0 — без таймера)")).pack(side="left")
+        ttk.Spinbox(lifetime, from_=0, to=10080, textvariable=self.pinned_minutes, width=6).pack(side="left", padx=6)
+        self.pinned_timer_button = ttk.Button(lifetime, text=tr("Применить таймер"),
+                                            command=self.update_pinned_timer, state="disabled")
+        self.pinned_timer_button.pack(side="left")
+        self.pinned_activity = tk.StringVar()
+        ttk.Label(fixed, textvariable=self.pinned_activity, wraplength=650).pack(anchor="w", pady=(0, 4))
+
         ttk.Button(fixed, text=tr("Открыть Chrome или Edge через постоянный сервер"), command=self.open_pinned_browser).pack(anchor="w")
+        ttk.Button(fixed, text=tr("Открыть программу (.exe)…"), command=self.open_pinned_exe).pack(anchor="w")
         ttk.Button(fixed, text=tr("Экспорт туннеля для виртуальной машины…"), command=self.export_guest_tunnel).pack(anchor="w")
         self.pinned_speed_button = ttk.Button(fixed, text=tr("Проверить скорость постоянного сервера"),
                                              command=self.check_pinned_speed, state="disabled")
@@ -1892,7 +1918,8 @@ class ManagerApp:
         exceptions_entry = ttk.Entry(exceptions_frame, textvariable=self.full_vpn_exceptions)
         exceptions_entry.pack(fill="x")
         ttk.Label(exceptions_frame, wraplength=540, text=tr(
-            "Домены или зоны через пробел или запятую, например .ru. Применяется при включении VPN."
+            "Домены и зоны через пробел или запятую, например .ru. Исключения действуют для IPv4-адресов, "
+            "которые Flint 2 получил через DNS. DNS-over-HTTPS и ранее сохранённые в кеше адреса могут обойти сопоставление."
         )).pack(anchor="w", pady=(4, 0))
         status = tk.StringVar()
         ttk.Label(frame, textvariable=status, wraplength=560, justify="left").pack(anchor="w", pady=10)
@@ -1904,7 +1931,7 @@ class ManagerApp:
         states = {
             "off": tr("Полный VPN выключен."),
             "pending": tr("Полный VPN ждёт подтверждения. Без подтверждения роутер сам вернёт прежний режим."),
-            "active": tr("Полный VPN включён. Прямой выход разрешён для заданных исключений."),
+            "active": tr("Полный VPN включён."),
             "degraded": tr("Часть правил полного VPN недоступна. Сделай откат и включи режим заново."),
             "incomplete": tr("Включение не завершилось. Сделай откат."),
         }
@@ -2174,52 +2201,171 @@ class ManagerApp:
         frame.pack(fill="both", expand=True)
         status = tk.StringVar()
         ttk.Label(frame, textvariable=status, wraplength=510, justify="left").pack(anchor="w", pady=8)
+        routing_status = tk.StringVar()
+        ttk.Label(frame, textvariable=routing_status, wraplength=510, justify="left").pack(anchor="w")
+        kit_status = tk.StringVar()
+        ttk.Label(frame, textvariable=kit_status, wraplength=510, justify="left").pack(anchor="w", pady=(4, 8))
+        server_choices = [profile for profile in self.profiles]
+        seen_profiles = {self.profile_key(profile) for profile in server_choices}
+        for subscription in self.subscriptions:
+            for profile in subscription.get("profiles", []):
+                key = self.profile_key(profile)
+                if key not in seen_profiles:
+                    server_choices.append(profile)
+                    seen_profiles.add(key)
+        ttk.Label(frame, text=tr("Сервер для первичной настройки")).pack(anchor="w")
+        initial_server = ttk.Combobox(frame, state="readonly",
+                                      values=[tr("Выбрать позже"), *(self.profile_label(p) for p in server_choices)])
+        selected_index = self.profile_combo.current()
+        initial_server.current(selected_index + 1 if 0 <= selected_index < len(self.profiles) else 0)
+        initial_server.pack(fill="x", pady=(2, 8))
+        main_actions = ttk.Frame(frame)
+        main_actions.pack(fill="x")
         buttons = []
 
+        def verify():
+            missing = routing_recovery.missing(ssh, allow_inactive=True, require_voice=False)
+            code, out, _ = ssh.run("cat /opt/proxy-rules/current_engine 2>/dev/null")
+            engine = out.strip() if code == 0 else ""
+            dns_ok = routing_bootstrap.router_dns_ready(ssh)
+            proxy_ok = routing_bootstrap.proxy_ready(ssh, engine)
+            checks = " · ".join([
+                tr("DNS отвечает") if dns_ok else tr("Flint 2 не ответил на контрольный DNS-запрос."),
+                tr("HTTPS через прокси работает") if proxy_ok else tr("HTTPS через прокси не подтверждён"),
+            ])
+            rows = [
+                (tr("Требуется настроить: ") + ", ".join(missing)) if missing else tr("Компоненты маршрутизации установлены."),
+                tr("VPN-сервер выбран ({0}).", engine) if engine in {"xray", "hysteria"} else tr("Нужно добавить VPN-сервер."),
+                tr("Маршрутизация проверена. {0}", checks) if not missing and dns_ok and proxy_ok
+                else tr("Маршрутизация пока не подтверждена. {0}", checks),
+            ]
+            if engine in {"xray", "hysteria"}:
+                status_code, _, _ = ssh.run("iptables -t mangle -S PREROUTING | grep -q 'br-lan .*DISCORD_TPROXY'")
+                rows.append(tr("Правило Discord Voice установлено.") if status_code == 0
+                            else tr("Discord Voice требует отдельной проверки."))
+            return "\n".join(rows)
+
+        def recovery_status():
+            kit = routing_recovery.kit_path(routing_recovery.identity(ssh))
+            if not kit.is_file():
+                return tr("На этом ПК нет комплекта для этого Flint 2 и версии прошивки.")
+            saved_at = datetime.fromtimestamp(kit.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            try:
+                saved = routing_recovery.kit_domains(kit, SubscriptionVault._crypt, domains_from_dnsmasq)
+                current = set(domains_from_dnsmasq(ssh.read_file(DNSMASQ_PATH)))
+            except (OSError, EOFError, ValueError, RuntimeError, tarfile.TarError):
+                return tr("Не удалось прочитать комплект восстановления от {0}.", saved_at)
+            details = tr("Комплект для этого роутера и прошивки сохранён: {0}.", saved_at)
+            if count := len(saved - current):
+                details += "\n" + tr("Можно вернуть домены из комплекта ({0}).", count)
+            return details
+
         def start(action):
+            profile = None
+            if action == "bootstrap":
+                index = initial_server.current() - 1
+                if 0 <= index < len(server_choices):
+                    profile = server_choices[index]
+                if not messagebox.askyesno(dialog.title(), tr(
+                    "Настроить службы и правила Flint 2? DNS будет кратковременно перезапущен, аппаратное ускорение будет отключено."
+                ), parent=dialog):
+                    return
             if action == "install" and not messagebox.askyesno(tr("Восстановить маршрутизацию?"),
                     tr("Установить недостающие компоненты из комплекта этого ПК и перезапустить службы DNS и прокси?"), parent=dialog):
                 return
+            if action == "install_clients" and not messagebox.askyesno(tr("Настройка маршрутизации"),
+                    tr("Установить недостающие Xray и Hysteria 2 на роутер?"), parent=dialog):
+                return
             for button in buttons:
                 button.state(["disabled"])
+            initial_server.state(["disabled"])
             dialog.protocol("WM_DELETE_WINDOW", lambda: None)
             status.set(tr("Идёт проверка…") if action == "check" else tr("Идёт операция. Дождись завершения…"))
 
             def worker():
+                checks = None
+                recovery = None
                 try:
                     if action == "check":
-                        missing = routing_recovery.missing(ssh)
-                        result = tr("Требуется настроить: ") + ", ".join(missing) if missing else tr(routing_recovery.READY)
-                    else:
-                        operation = routing_recovery.install if action == "install" else routing_recovery.capture
-                        result = operation(ssh, SubscriptionVault._crypt)
-                    if action == "install":
+                        result = ""
+                    elif action == "prepare":
+                        routing_bootstrap.prepare_clients(routing_bootstrap.cache_path())
+                        result = tr("Проверенные файлы Xray и Hysteria 2 сохранены на ПК.")
+                    elif action == "install_clients":
+                        routing_bootstrap.install_clients(ssh)
+                        result = tr("Xray и Hysteria 2 установлены. Чтобы запустить маршрутизацию, нужны настройки служб.")
+                    elif action == "bootstrap":
+                        preset_domains = {"jp", *YOUTUBE_DOMAINS, *(d for group in SERVICE_DOMAIN_PRESETS.values() for d in group)}
+                        setup_state = routing_bootstrap.setup(ssh, {valid_domain(d) for d in preset_domains})
+                        engine = ssh.read_file("/opt/proxy-rules/current_engine").strip()
+                        domains = domains_from_dnsmasq(ssh.read_file(DNSMASQ_PATH))
+                        if profile is not None and (setup_state == "ready" or engine == "off"):
+                            try:
+                                self.switch_general(ssh, profile)
+                            except (OSError, EOFError, ValueError, RuntimeError, paramiko.SSHException):
+                                result = tr("Компоненты и правила установлены. Выбранный сервер не прошёл проверку.")
+                            else:
+                                self.auto_current = self.profile_key(profile)
+                                self.auto_profile = profile
+                                engine = ssh.read_file("/opt/proxy-rules/current_engine").strip()
+                                result = ""
+                                if profile.get("protocol") != "http":
+                                    try:
+                                        self.switch_discord_voice(ssh, profile)
+                                    except (OSError, EOFError, ValueError, RuntimeError, paramiko.SSHException):
+                                        result += "\n" + tr("Discord Voice требует отдельной проверки.")
+                        elif engine == "off":
+                            result = ""
+                        else:
+                            result = tr("Маршрутизация уже настроена. Текущий VPN-сервер сохранён.")
+                        self.root.after(0, self.routing_restored, engine, domains)
+                    elif action == "install":
+                        result = routing_recovery.install(ssh, SubscriptionVault._crypt, domains_from_dnsmasq)
                         engine = ssh.read_file("/opt/proxy-rules/current_engine").strip()
                         domains = domains_from_dnsmasq(ssh.read_file(DNSMASQ_PATH))
                         self.root.after(0, self.routing_restored, engine, domains)
+                    else:
+                        result = routing_recovery.capture(ssh, SubscriptionVault._crypt)
+                    if action in {"check", "bootstrap", "install"}:
+                        checks = verify()
+                    if action in {"check", "bootstrap", "install", "capture"}:
+                        recovery = recovery_status()
                 except Exception as exc:
                     result = str(exc)
-                self.root.after(0, finish, result)
+                self.root.after(0, finish, result, checks, recovery)
 
             threading.Thread(target=worker, daemon=True).start()
 
-        def finish(result):
+        def finish(result, checks, recovery):
             status.set(result)
+            if checks is not None:
+                routing_status.set(checks)
+            if recovery is not None:
+                kit_status.set(recovery)
+            initial_server.state(["!disabled", "readonly"])
             for button in buttons:
                 button.state(["!disabled"])
             dialog.protocol("WM_DELETE_WINDOW", dialog.destroy)
 
-        for title, action in [(tr("Проверить"), "check"), (tr("Сохранить комплект на ПК"), "capture"),
-                              (tr("Установить недостающее"), "install")]:
-            button = ttk.Button(frame, text=title, command=lambda a=action: start(a))
+        for title, action in [(tr("Настроить роутер"), "bootstrap"), (tr("Проверить"), "check"), (tr("Сохранить комплект на ПК"), "capture"),
+                              (tr("Восстановить из комплекта"), "install")]:
+            button = ttk.Button(main_actions, text=title, command=lambda a=action: start(a))
             button.pack(side="left", padx=3)
             buttons.append(button)
+        client_actions = ttk.Frame(frame)
+        client_actions.pack(fill="x", pady=(8, 0))
+        prepare_button = ttk.Button(client_actions, text=tr("Скачать Xray и Hysteria 2 на ПК"),
+                                    command=lambda: start("prepare"))
+        prepare_button.pack(side="left", padx=3)
+        clients_button = ttk.Button(client_actions, text=tr("Установить Xray и Hysteria 2"),
+                                    command=lambda: start("install_clients"))
+        clients_button.pack(side="left", padx=3)
+        buttons.extend((prepare_button, clients_button))
         start("check")
 
     def routing_restored(self, engine, domains):
         self.engine_var.set(tr("Основной прокси: {0}", engine))
-        self.domains = domains
-        self.refresh_domains()
+        self.load_router_domains(domains)
         self.check_proxy_status()
 
     def change_factory_region(self):
@@ -2396,8 +2542,7 @@ class ManagerApp:
                 self.region_panel.grid()
             self.password_var.set("")
             self.engine_var.set(tr("Основной прокси: {0}", engine or tr("не определён")))
-            self.domains = domains
-            self.refresh_domains()
+            self.load_router_domains(domains)
             self.status_var.set(tr("Подключено к {0}", host))
             self.status_badge.configure(bg="#DDF5E9", fg="#146445")
             self.log(tr("Подключение установлено; домены загружены с роутера.") if engine else
@@ -2803,16 +2948,26 @@ class ManagerApp:
         def switch(key, profile, event):
             try:
                 self.switch_general(ssh, profile)
-            except Exception:
-                # The command may have reached Flint before SSH was interrupted.
+            except (OSError, EOFError, paramiko.SSHException):
+                # The outcome of an interrupted SSH command can be unknown.
                 self.auto_current = None
                 self.auto_profile = None
                 raise
+            except (ValueError, RuntimeError) as exc:
+                # The router reports failure after restoring the old profile.
+                ssh.check_connection()
+                if isinstance(exc, ProfileRollbackError):
+                    self.auto_current = None
+                    self.auto_profile = None
+                self.root.after(0, self.log, tr("Не удалось применить профиль {0}. Автовыбор продолжится.", profile["name"]))
+                self.root.after(0, self.record_event, "proxy_failed")
+                return False
             self.root.after(0, self.record_event, event)
             self.auto_current = key
             self.auto_profile = profile
             engine = "hysteria" if profile.get("protocol") == "hysteria2" else "xray"
             self.root.after(0, self.engine_var.set, tr("Основной прокси: {0}", engine))
+            return True
 
         def run():
             nonlocal ssh, quality
@@ -2935,11 +3090,14 @@ class ManagerApp:
         if quality is not None:
             result = self.quality_round(ssh, profiles, delays, quality, cancel, switch, follow_voice)
         elif delays:
-            key = min(delays, key=delays.get)
-            profile = profiles[key]
-            if key != self.auto_current:
-                switch(key, profile, "proxy_auto")
-            result = tr("{0} — {1} мс.", profile["name"], format(delays[key], ".0f"))
+            result = tr("Серверы ответили, но переключение не удалось. Повторю в следующем цикле.")
+            for key in sorted(delays, key=delays.get):
+                if cancel.is_set():
+                    return ""
+                profile = profiles[key]
+                if key == self.auto_current or switch(key, profile, "proxy_auto"):
+                    result = tr("{0} — {1} мс.", profile["name"], format(delays[key], ".0f"))
+                    break
         else:
             result = tr("Нет доступных серверов.")
         if (not cancel.is_set() and follow_voice and self.auto_profile is not None
@@ -2948,11 +3106,14 @@ class ManagerApp:
                 if self.switch_discord_voice(ssh, self.auto_profile):
                     self.root.after(0, self.record_event, "proxy_discord")
                     self.root.after(0, self.log, tr("Discord Voice обновлён: {0}", self.auto_profile["name"]))
+                result += " " + tr("Discord Voice настроен на выбранный сервер.")
             except probe_errors:
                 if not cancel.is_set():
                     ssh.check_connection()
-                    self.root.after(0, self.log, tr("Discord Voice не переключился. Повторю в следующем цикле."))
+                    voice_error = tr("Discord Voice не переключился. Повторю в следующем цикле.")
+                    self.root.after(0, self.log, voice_error)
                     self.root.after(0, self.record_event, "proxy_failed")
+                    result += " " + voice_error
         return result
 
     def quality_round(self, ssh, profiles, delays, quality, cancel, switch, follow_voice=False):
@@ -2989,13 +3150,46 @@ class ManagerApp:
             return tr("{0} Жду повторного замера ({1}/{2}).",
                       summary, quality.rounds, quality_selection.REQUIRED_ROUNDS)
         event = "proxy_quality_recovery" if current in samples and samples[current] is None else "proxy_quality"
-        switch(challenger, profiles[challenger], event)
+        if not switch(challenger, profiles[challenger], event):
+            quality.challenger = None
+            quality.rounds = 0
+            return tr("Серверы ответили, но переключение не удалось. Повторю в следующем цикле.")
         return tr("Переключено по качеству: {0}", summary)
 
     @staticmethod
     def quality_summary(quality, key, name):
         speed, latency, failures, count, _ = quality.metrics(key)
         return tr("{0}: {1:.1f} Мбит/с, {2:.0f} мс, сбоев {3}/{4}.", name, speed, latency, failures, count)
+
+    def pinned_timer_minutes(self):
+        value = self.pinned_minutes.get().strip()
+        if not value.isascii() or not value.isdecimal() or len(value) > 5 or int(value) > 10080:
+            raise ValueError(tr("Укажи от 0 до 10 080 минут."))
+        return int(value)
+
+    def update_pinned_timer(self):
+        if not self.pinned or not self.pinned.is_active():
+            return
+        try:
+            minutes = self.pinned_timer_minutes()
+        except ValueError as exc:
+            messagebox.showerror(tr("Постоянный сервер"), str(exc), parent=self.root)
+            return
+        self.set_pinned_deadline(minutes)
+
+    def set_pinned_deadline(self, minutes):
+        self.pinned_deadline = time.monotonic() + minutes * 60 if minutes else None
+        self.show_pinned_activity()
+
+    def show_pinned_activity(self):
+        count = self.pinned.connection_count()
+        text = tr("Открытых TCP-соединений: {0}", count)
+        if self.pinned_deadline is None:
+            text += " · " + tr("Таймер выключен")
+        else:
+            seconds = max(0, int(self.pinned_deadline - time.monotonic() + 0.999))
+            text += " · " + tr("Отключение через {0}", f"{seconds // 3600:02d}:{seconds // 60 % 60:02d}:{seconds % 60:02d}")
+        self.pinned_activity.set(text)
 
     def start_pinned(self):
         try:
@@ -3007,7 +3201,10 @@ class ManagerApp:
                 if self.pinned.is_active():
                     raise ValueError(tr("Сначала отключи прежний постоянный сервер."))
                 self.stop_pinned()
+            minutes = self.pinned_timer_minutes()
             self.pinned = PinnedProxy(ssh.transport, profile)
+            self.set_pinned_deadline(minutes)
+            self.pinned_timer_button.state(["!disabled"])
             self.fixed_label.set(tr("{0} · SOCKS5 для выбранных приложений: 127.0.0.1:19882", profile["name"]))
             self.pinned_speed_button.state(["!disabled"])
             self.pinned_watch = self.root.after(1500, self.watch_pinned)
@@ -3019,6 +3216,11 @@ class ManagerApp:
         if not self.pinned:
             return
         if self.pinned.is_active():
+            if self.pinned_deadline is not None and time.monotonic() >= self.pinned_deadline:
+                self.stop_pinned()
+                self.fixed_label.set(tr("Постоянный сервер отключён по таймеру."))
+                return
+            self.show_pinned_activity()
             self.pinned_watch = self.root.after(1500, self.watch_pinned)
         else:
             self.stop_pinned()
@@ -3031,6 +3233,9 @@ class ManagerApp:
         if self.pinned:
             self.pinned.close()
             self.pinned = None
+            self.pinned_deadline = None
+            self.pinned_activity.set("")
+            self.pinned_timer_button.state(["disabled"])
             self.fixed_label.set(tr("Постоянный сервер отключён."))
             self.pinned_speed_button.state(["disabled"])
             self.pinned_speed_result.set("")
@@ -3121,6 +3326,112 @@ class ManagerApp:
 
         ttk.Button(frame, text=tr("Сохранить"), command=export).pack(anchor="w")
 
+    def open_pinned_exe(self):
+        from pinned_proxy import LOCAL_PORT, LOOPBACK
+
+        title = tr("Открыть программу (.exe)…")
+        proxy = self.pinned
+        if not proxy or not proxy.is_active():
+            messagebox.showinfo(title, tr("Сначала закрепи сервер."), parent=self.root)
+            return
+        path = filedialog.askopenfilename(parent=self.root, title=title, filetypes=[("Windows EXE", "*.exe")])
+        if not path:
+            return
+
+        dialog = tk.Toplevel(self.root)
+        dialog.title(title)
+        dialog.transient(self.root)
+        dialog.grab_set()
+        frame = ttk.Frame(dialog, padding=14)
+        frame.pack(fill="both", expand=True)
+        ttk.Label(frame, text=path, wraplength=560).pack(anchor="w")
+        ttk.Label(frame, wraplength=560, justify="left", text=tr(
+            "Нужен Proxifier для Windows. Сохрани профиль, загрузи его в Proxifier через File → Load Profile "
+            "и полностью закрой выбранную программу, если она уже работает. Правило направляет TCP выбранного "
+            "файла через постоянный сервер. UDP и другие .exe этим правилом не покрываются."
+        )).pack(anchor="w", pady=8)
+        applied = tk.BooleanVar(value=False)
+
+        def save_profile():
+            destination = filedialog.asksaveasfilename(
+                parent=dialog, initialfile="Flint-Pinned.ppx", defaultextension=".ppx",
+                filetypes=[("Proxifier profile", "*.ppx")])
+            if not destination:
+                return
+            try:
+                proxifier_profile.write_profile(destination, path, LOOPBACK, LOCAL_PORT)
+            except ValueError:
+                messagebox.showerror(title, tr("Выбери .exe, путь к которому не содержит точки с запятой."), parent=dialog)
+                return
+            except OSError as exc:
+                messagebox.showerror(title, str(exc), parent=dialog)
+                return
+            applied.set(False)
+            confirm.state(["!disabled"])
+            launch.state(["disabled"])
+            messagebox.showinfo(title, tr("Профиль сохранён: {0}", destination), parent=dialog)
+
+        def open_program():
+            if not applied.get():
+                return
+            if self.pinned is not proxy or not proxy.is_active():
+                messagebox.showerror(title, tr("Сначала закрепи сервер."), parent=dialog)
+                return
+            try:
+                subprocess.Popen([path], cwd=os.path.dirname(path))
+            except OSError as exc:
+                if os.name != "nt" or getattr(exc, "winerror", None) != 740:
+                    messagebox.showerror(title, str(exc), parent=dialog)
+                    return
+                if not messagebox.askyesno(title, tr(
+                    "Эта программа требует прав администратора. Убедись, что Proxifier перехватывает "
+                    "процессы с повышенными правами, и подтверди запуск через окно Windows (UAC). Продолжить?"
+                ), parent=dialog):
+                    return
+                if self.pinned is not proxy or not proxy.is_active():
+                    messagebox.showerror(title, tr("Сначала закрепи сервер."), parent=dialog)
+                    return
+                try:
+                    os.startfile(path, "runas", cwd=os.path.dirname(path))
+                except OSError as launch_error:
+                    if getattr(launch_error, "winerror", None) != 1223:
+                        messagebox.showerror(title, str(launch_error), parent=dialog)
+                    return
+            dialog.destroy()
+
+        def load_in_proxifier():
+            executable = proxifier_profile.find_proxifier()
+            if executable is None:
+                messagebox.showinfo(title, tr("Proxifier не найден. Установи его из локального комплекта."), parent=dialog)
+                return
+            if not messagebox.askyesno(title, tr(
+                "Загрузить профиль Flint в Proxifier? Он заменит активный профиль Proxifier. "
+                "При необходимости сохрани прежний профиль перед переключением."
+            ), parent=dialog):
+                return
+            destination = os.path.join(os.path.dirname(SubscriptionVault.path()), "Flint-Pinned.ppx")
+            try:
+                proxifier_profile.write_profile(destination, path, LOOPBACK, LOCAL_PORT)
+                proxifier_profile.load_profile(executable, destination)
+            except ValueError:
+                messagebox.showerror(title, tr("Выбери .exe, путь к которому не содержит точки с запятой."), parent=dialog)
+                return
+            except OSError as exc:
+                messagebox.showerror(title, str(exc), parent=dialog)
+                return
+            applied.set(False)
+            confirm.state(["!disabled"])
+            launch.state(["disabled"])
+
+        ttk.Button(frame, text=tr("Загрузить профиль в Proxifier…"), command=load_in_proxifier).pack(anchor="w")
+        ttk.Button(frame, text=tr("Сохранить профиль Proxifier…"), command=save_profile).pack(anchor="w", pady=(5, 0))
+        confirm = ttk.Checkbutton(frame, text=tr("Профиль загружен, Proxifier запущен"), variable=applied,
+                                  state="disabled", command=lambda: launch.state(["!disabled" if applied.get() else "disabled"]))
+        confirm.pack(anchor="w", pady=6)
+        launch = ttk.Button(frame, text=tr("Запустить программу"), command=open_program,
+                            style="Accent.TButton", state="disabled")
+        launch.pack(anchor="w")
+
     def open_pinned_browser(self):
         if not self.pinned or not self.pinned.is_active():
             messagebox.showinfo(tr("Постоянный сервер"), tr("Сначала закрепи сервер."))
@@ -3160,29 +3471,42 @@ class ManagerApp:
             results = {}
             for index, profile in enumerate(profiles):
                 self.root.after(0, lambda i=index, p=profile: self.ping_var.set(tr("Проверяю {0}/{1}: {2}…", i + 1, len(profiles), p['name'])))
+                key = self.profile_key(profile)
+                if key in results:
+                    continue
                 try:
-                    results[index] = ssh.measure_proxy_latency(profile)
+                    results[key] = ssh.measure_proxy_latency(profile)
                 except Exception as exc:
-                    results[index] = str(exc)
+                    results[key] = str(exc)
             self.root.after(0, lambda: self.finish_ping(results))
 
         threading.Thread(target=measure, daemon=True).start()
 
-    def finish_ping(self, results: dict[int, float | str]) -> None:
+    def finish_ping(self, results: dict[str, float | str]) -> None:
         self.ping_running = False
-        for index, result in results.items():
+        measured = []
+        for index, profile in enumerate(self.profiles):
+            key = self.profile_key(profile)
+            if key not in results:
+                continue
+            result = results[key]
+            measured.append(index)
             if isinstance(result, float):
-                self.profiles[index]["ping_ms"] = result
+                profile["ping_ms"] = result
+                profile.pop("ping_error", None)
             else:
-                self.profiles[index].pop("ping_ms", None)
-                self.profiles[index]["ping_error"] = result
+                profile.pop("ping_ms", None)
+                profile["ping_error"] = result
+        if not measured:
+            self.ping_var.set(tr("Список серверов изменился. Запусти замер заново."))
+            return
         self.profile_combo["values"] = [self.profile_label(item) for item in self.profiles]
-        good = [(profile["ping_ms"], index) for index, profile in enumerate(self.profiles) if "ping_ms" in profile]
+        good = [(self.profiles[index]["ping_ms"], index) for index in measured if "ping_ms" in self.profiles[index]]
         if good:
             latency, index = min(good)
             self.profile_combo.current(index)
             self.ping_var.set(tr("Лучший доступный: {0} — {1} мс через туннель. Он выбран.", self.profiles[index]['name'], format(latency, ".0f")))
-            failures = len(self.profiles) - len(good)
+            failures = len(measured) - len(good)
             if failures:
                 self.log(tr("Задержка: {0} ответили, {1} недоступны. Выбран профиль с минимальной задержкой туннеля.", len(good), failures))
             else:
@@ -3190,7 +3514,8 @@ class ManagerApp:
         else:
             self.ping_var.set(tr("Нет доступных серверов — проверь интернет или параметры профилей."))
             failures = []
-            for profile in self.profiles:
+            for index in measured:
+                profile = self.profiles[index]
                 lines = str(profile.get("ping_error") or tr("ошибка без подробностей")).splitlines()
                 reason = lines[0] if lines else tr("ошибка без подробностей")
                 failures.append(f"{profile['name']}: {reason[:220]}")
@@ -3225,31 +3550,72 @@ class ManagerApp:
     def switch_discord_voice(ssh, profile) -> bool:
         command = """set -eu
 umask 077
+exec 5>/tmp/flint-discord-profile.lock
+flock -n 5
 config=/etc/xray_discord/config.json
 stage=$(mktemp /etc/xray_discord/.flint-discord.XXXXXX)
 backup="$stage.backup"
-trap 'rm -f "$stage" "$backup"' EXIT
-cat > "$stage"
+changed=0
+apply_rules() {
+    if [ -f /opt/proxy-rules/fpm-bootstrap ]; then
+        /bin/sh /opt/proxy-rules/apply.sh 5>&-
+    fi
+}
 listening() {
     netstat -lnup 2>/dev/null | awk '$4 == "127.0.0.1:10054" && $NF ~ /\\/xray$/ {ok=1} END {exit !ok}'
 }
-if cmp -s "$config" "$stage" && listening; then exit 0; fi
+cleanup() {
+    code=$?
+    trap - EXIT
+    if [ "$code" -ne 0 ] && [ "$changed" -eq 1 ]; then
+        if mv -f "$backup" "$config"; then
+            /etc/init.d/xray-discord restart 5>&- >&2 || true
+            apply_rules >&2 || echo ROLLBACK_RULES
+        else
+            echo ROLLBACK_FAILED
+        fi
+    fi
+    rm -f "$stage"
+    if [ "$changed" -eq 0 ] || [ "$code" -eq 0 ]; then rm -f "$backup"; fi
+    return "$code"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$stage"
+if cmp -s "$config" "$stage" && listening; then
+    if [ -f /opt/proxy-rules/fpm-bootstrap ] &&
+        { ! iptables -w -t mangle -C PREROUTING -i br-lan -p udp -j DISCORD_TPROXY 2>/dev/null ||
+          ! iptables -w -t mangle -C DISCORD_TPROXY -p udp -m multiport --dports 19294:19344,50000:50100 \\
+              -j TPROXY --on-port 10054 --on-ip 127.0.0.1 --tproxy-mark 0x2/0xffffffff 2>/dev/null; }; then
+        apply_rules >&2 || { echo RULES; exit 1; }
+    fi
+    exit 0
+fi
 /usr/bin/xray run -test -format json -c "$stage" >&2
 cp -p "$config" "$backup"
+changed=1
 mv -f "$stage" "$config"
-if /etc/init.d/xray-discord restart >&2; then
+if /etc/init.d/xray-discord restart 5>&- >&2; then
     for attempt in 1 2 3 4 5; do
-        if listening; then echo discord-updated; exit 0; fi
+        if listening; then
+            apply_rules >&2 || { echo RULES; exit 1; }
+            echo discord-updated; exit 0
+        fi
         sleep 1
     done
 fi
-mv -f "$backup" "$config"
-/etc/init.d/xray-discord restart >&2
 exit 1
 """
-        status, out, err = ssh.run_with_input(command, discord_config(profile).encode("utf-8"), timeout=25)
+        status, out, _ = ssh.run_with_input(command, discord_config(profile).encode("utf-8"), timeout=30)
         if status:
-            raise RuntimeError((err or out).strip() or tr("Роутер не применил профиль Discord."))
+            markers = out.splitlines()
+            if "ROLLBACK_FAILED" in markers:
+                raise RuntimeError(tr("Не удалось вернуть предыдущий профиль Discord Voice. Копия осталась на роутере."))
+            if "ROLLBACK_RULES" in markers:
+                raise RuntimeError(tr("Профиль Discord Voice восстановлен. Проверь правила маршрутизации."))
+            if "RULES" in markers:
+                raise RuntimeError(tr("Не удалось применить правила Discord Voice."))
+            raise RuntimeError(tr("Роутер не применил профиль Discord."))
         return "discord-updated" in out.splitlines()
 
     def apply_general(self) -> None:
@@ -3276,37 +3642,66 @@ exit 1
         if profile.get("protocol") == "hysteria2":
             self.apply_hysteria_profile(ssh, profile)
             return
-        ssh.write_temp("general.json", general_config(profile))
-        command = (
-            "xray run -test -c /tmp/flint-proxy-manager-general.json && "
-            "cp /etc/xray_manual/config.json /etc/xray_manual/config.json.proxy-manager-backup && "
-            "cp /tmp/flint-proxy-manager-general.json /etc/xray_manual/config.json && "
-            "chmod 600 /etc/xray_manual/config.json && "
-            "rm -f /tmp/flint-proxy-manager-general.json && "
-            "(/etc/init.d/xray-manual restart || { cp /etc/xray_manual/config.json.proxy-manager-backup /etc/xray_manual/config.json; /etc/init.d/xray-manual restart; exit 1; }) && "
-            "/opt/proxy-rules/switch-proxy.sh xray"
-        )
-        status, out, err = ssh.run(command, timeout=35)
+        bootstrapped = ssh.run("test -s /opt/proxy-rules/fpm-bootstrap")[0] == 0
+        config = general_config(profile, listen="127.0.0.1" if bootstrapped else "0.0.0.0")
+        status, _, _ = self.apply_router_profile(ssh, "xray", config)
         if status:
-            raise RuntimeError((err or out).strip() or tr("Роутер не переключил основной прокси на Xray."))
+            raise RuntimeError(tr("Роутер не переключил основной прокси на Xray."))
 
     def apply_hysteria_profile(self, ssh: RouterSSH, profile: dict) -> None:
         original = ssh.read_file("/etc/hysteria/config.yaml")
         updated = hysteria_config(original, profile)
-        ssh.write_temp("hysteria.yaml", updated)
-        command = (
-            "if ! cp /etc/hysteria/config.yaml /etc/hysteria/config.yaml.proxy-manager-backup; then exit 1; fi\n"
-            "if ! cp /tmp/flint-proxy-manager-hysteria.yaml /etc/hysteria/config.yaml; then cp /etc/hysteria/config.yaml.proxy-manager-backup /etc/hysteria/config.yaml; exit 1; fi\n"
-            "chmod 600 /etc/hysteria/config.yaml\n"
-            "rm -f /tmp/flint-proxy-manager-hysteria.yaml\n"
-            "if ! /etc/init.d/hysteria-manual restart; then cp /etc/hysteria/config.yaml.proxy-manager-backup /etc/hysteria/config.yaml; /etc/init.d/hysteria-manual restart; exit 1; fi\n"
-            "sleep 2\n"
-            "if ! pgrep -f '[h]ysteria client -c /etc/hysteria/config.yaml' >/dev/null; then cp /etc/hysteria/config.yaml.proxy-manager-backup /etc/hysteria/config.yaml; /etc/init.d/hysteria-manual restart; exit 1; fi\n"
-            "/opt/proxy-rules/switch-proxy.sh hysteria"
-        )
-        status, out, err = ssh.run(command, timeout=30)
+        status, _, _ = self.apply_router_profile(ssh, "hysteria", updated)
         if status:
-            raise RuntimeError((err or out).strip() or tr("Hysteria не запустилась; прежняя конфигурация восстановлена."))
+            raise RuntimeError(tr("Не удалось применить профиль Hysteria 2. Проверь состояние прокси."))
+
+    @staticmethod
+    def apply_router_profile(ssh, engine, updated):
+        config = {"xray": "/etc/xray_manual/config.json", "hysteria": "/etc/hysteria/config.yaml"}[engine]
+        command = f"""set -eu
+umask 077
+exec 5>/tmp/flint-general-profile.lock
+flock -n 5
+config={config}
+service=/etc/init.d/{engine}-manual
+stage=$(mktemp "${{config}}.XXXXXX")
+backup="$stage.backup"
+changed=0
+cleanup() {{
+    code=$?
+    trap - EXIT
+    if [ "$code" -ne 0 ] && [ "$changed" -eq 1 ]; then
+        if mv -f "$backup" "$config"; then
+            "$service" restart 5>&- >&2 || echo PROFILE_ROLLBACK_FAILED
+        else
+            echo PROFILE_ROLLBACK_FAILED
+            rm -f "$stage"
+            return "$code"
+        fi
+    fi
+    rm -f "$stage" "$backup"
+    return "$code"
+}}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+cat > "$stage"
+test "$(wc -c < "$stage")" -eq {len(updated.encode("utf-8"))}
+if [ {engine} = xray ]; then /usr/bin/xray run -test -format json -c "$stage" >&2; fi
+cp -p "$config" "$backup"
+changed=1
+mv -f "$stage" "$config"
+"$service" restart 5>&- >&2
+if [ {engine} = hysteria ]; then
+    sleep 2
+    pgrep -f '[h]ysteria client -c /etc/hysteria/config.yaml' >/dev/null
+fi
+/opt/proxy-rules/switch-proxy.sh {engine} 5>&-
+"""
+        result = ssh.run_with_input(command, updated.encode("utf-8"), timeout=50)
+        if result[0] and "PROFILE_ROLLBACK_FAILED" in result[1].splitlines():
+            raise ProfileRollbackError(tr("Не удалось подтвердить восстановление предыдущего VPN-профиля."))
+        return result
+
     def use_hysteria(self) -> None:
         if self.auto_cancel is not None:
             messagebox.showinfo(tr("Автовыбор"), tr("Сначала останови автовыбор."))
@@ -3315,7 +3710,7 @@ exit 1
         self.auto_profile = None
         try:
             ssh = self.require_connection()
-            status, out, err = ssh.run("/opt/proxy-rules/switch-proxy.sh hysteria", timeout=20)
+            status, out, err = ssh.run("/opt/proxy-rules/switch-proxy.sh hysteria", timeout=40)
             if status:
                 raise RuntimeError((err or out).strip() or tr("Не удалось вернуть Hysteria."))
             self.engine_var.set(tr("Основной прокси: hysteria"))
@@ -3326,6 +3721,11 @@ exit 1
             self.record_event("proxy_failed")
             self.log(str(exc))
             messagebox.showerror(tr("Ошибка"), str(exc))
+
+    def load_router_domains(self, domains) -> None:
+        self.domains = sorted(set(domains))
+        self.domain_baseline = set(self.domains)
+        self.refresh_domains()
 
     def refresh_domains(self) -> None:
         self.domain_list.delete(0, "end")
@@ -3453,14 +3853,7 @@ exit 1
         self.domain_feedback.set(tr("Добавлено доменов: {0}. Нажми «Применить список к роутеру».", len(added)))
 
     def add_youtube_domains(self) -> None:
-        youtube_domains = {
-            "googlevideo.com",
-            "youtube.com",
-            "youtubei.googleapis.com",
-            "youtube.googleapis.com",
-            "ytimg.com",
-        }
-        self.domains = sorted(set(self.domains) | youtube_domains)
+        self.domains = sorted(set(self.domains) | YOUTUBE_DOMAINS)
         self.refresh_domains()
         self.log(tr("Добавлены домены YouTube. Нажми «Применить список к роутеру», чтобы обновить маршрут."))
 
@@ -3473,18 +3866,14 @@ exit 1
     def apply_domains(self) -> None:
         try:
             ssh = self.require_connection()
-            domains = sorted({valid_domain(domain) for domain in self.domains})
+            selected = {valid_domain(domain) for domain in self.domains}
             original = ssh.read_file(DNSMASQ_PATH)
+            live = set(domains_from_dnsmasq(original))
+            domains = sorted((live - (self.domain_baseline - selected)) | (selected - self.domain_baseline))
             updated = dnsmasq_with_domains(original, domains)
-            ssh.write_temp("dnsmasq.conf", updated)
-            command = (
-                "dnsmasq --test --conf-file=/tmp/flint-proxy-manager-dnsmasq.conf && "
-                "cp /tmp/flint-proxy-manager-dnsmasq.conf /etc/dnsmasq.conf && "
-                "/etc/init.d/dnsmasq restart"
-            )
-            status, out, err = ssh.run(command, timeout=30)
-            if status:
-                raise RuntimeError((err or out).strip() or tr("Роутер не применил список доменов."))
+            if updated != original:
+                routing_recovery.apply_dnsmasq(ssh, original, updated)
+            self.load_router_domains(domains)
             self.log(tr("Список проксируемых сайтов обновлён: {0} доменов.", len(domains)))
             messagebox.showinfo(tr("Готово"), tr("Список применён: {0} доменов. DNS на роутере перезапущен.", len(domains)))
         except Exception as exc:

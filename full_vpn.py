@@ -2,17 +2,21 @@
 
 from copy import deepcopy
 from dataclasses import dataclass, field
+import hashlib
+import io
 from ipaddress import IPv4Address, IPv4Interface, ip_address
 import json
 from pathlib import Path
 import re
 import shlex
+import tarfile
 import uuid
 
 from localization import tr
 
 STATE = "/tmp/flint-full-vpn"
 SCRIPT = Path(__file__).with_name("full_vpn_router.sh")
+HYSTERIA_SOCKS_PORT = 19884
 
 def parse_exceptions(text):
     """Convert domain and zone suffixes into dnsmasq-compatible names."""
@@ -42,6 +46,7 @@ class Profile:
     mtu: int
     engine: str
     config: str = field(repr=False)
+    backend: str = field(default="", repr=False)
 
 
 def read_profile(path):
@@ -111,30 +116,30 @@ def read_profile(path):
 def profile_from_server(server):
     """Keep automatic routing disabled. The router owns the TUN routes."""
     protocol = server.get("protocol")
+    backend = ""
+    address = "198.18.92.1/30"
     if protocol == "hysteria2":
         engine = "hysteria"
-        address = "198.18.92.1/30"
-        config = {
+        backend = json.dumps({
             "server": server["uri"],
-            "tun": {
-                "name": "fpmvpn0",
-                "mtu": 1400,
-                "address": {"ipv4": address, "ipv6": "fd00:198:18:92::1/126"},
-            },
+            "socks5": {"listen": f"127.0.0.1:{HYSTERIA_SOCKS_PORT}"},
+        }, ensure_ascii=True) + "\n"
+        outbound = {
+            "protocol": "socks",
+            "settings": {"servers": [{"address": "127.0.0.1", "port": HYSTERIA_SOCKS_PORT}]},
         }
     elif protocol in {"vless", "vmess", "trojan", "shadowsocks"}:
         engine = "xray"
-        address = "198.18.92.1/30"
         outbound = deepcopy(server["outbound"])
-        outbound["tag"] = "proxy"
-        config = {
-            "log": {"loglevel": "warning"},
-            "inbounds": [{"protocol": "tun", "settings": {"name": "fpmvpn0", "MTU": 1400}}],
-            "outbounds": [outbound],
-        }
     else:
         raise ValueError(tr("Для полного VPN выбери Hysteria 2, VLESS, VMess, Trojan или Shadowsocks."))
-    return Profile(address, "1.1.1.1", 1400, engine, json.dumps(config, ensure_ascii=True) + "\n")
+    outbound["tag"] = "proxy"
+    config = {
+        "log": {"loglevel": "warning"},
+        "inbounds": [{"protocol": "tun", "settings": {"name": "fpmvpn0", "MTU": 1400}}],
+        "outbounds": [outbound],
+    }
+    return Profile(address, "1.1.1.1", 1400, engine, json.dumps(config, ensure_ascii=True) + "\n", backend)
 
 
 def _run(result):
@@ -144,6 +149,7 @@ def _run(result):
             "PREFLIGHT": "Роутер не прошёл проверку совместимости. Проверь прошивку Flint 2 и отключи аппаратное ускорение.",
             "PROBE": "Туннель не открыл контрольный HTTPS-сайт. Прежняя маршрутизация сохранена.",
             "ENGINE": "Не удалось запустить TUN-клиент. Проверь профиль и версию клиента на роутере.",
+            "BACKEND_PORT": "На роутере занят локальный SOCKS-порт полного VPN.",
             "EXCEPTIONS": "Не удалось настроить исключения полного VPN. Проверь поддержку dnsmasq и ipset на роутере.",
             "BUSY": "Полный VPN уже запущен или переключается. Проверь состояние и при необходимости сделай откат.",
             "CHANGED": "Не удалось подтвердить режим. Проверь состояние и при необходимости сделай откат.",
@@ -161,24 +167,39 @@ else echo off; fi'''))
 
 def start(ssh, profile, baseline, exceptions=""):
     domains = parse_exceptions(exceptions)
-    text = SCRIPT.read_text(encoding="utf-8")
     token = uuid.uuid4().hex
-    # Send credentials over SSH input, never as command arguments.
+    # Dropbear limits the length of exec requests. Transfer the script and
+    # private profile together over SSH stdin.
+    data = io.BytesIO()
+    files = {
+        "manage": SCRIPT.read_text(encoding="utf-8").encode(),
+        "profile": profile.config.encode("ascii"),
+        "baseline": json.dumps(baseline, ensure_ascii=True).encode(),
+        "exceptions": "\n".join(domains).encode("ascii"),
+    }
+    if profile.backend:
+        files["backend.yaml"] = profile.backend.encode("ascii")
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        for name, blob in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(blob)
+            member.mode = 0o700 if name == "manage" else 0o600
+            archive.addfile(member, io.BytesIO(blob))
+    payload = data.getvalue()
+    digest = hashlib.sha256(payload).hexdigest()
     installer = f'''set -eu
 umask 077
 if ! mkdir {STATE}; then echo BUSY; exit 1; fi
-trap 'rm -f {STATE}/profile {STATE}/manage {STATE}/baseline {STATE}/exceptions; rmdir {STATE}' EXIT
-cat > {STATE}/profile
-cat > {STATE}/manage <<'FLINT_FULL_VPN_SCRIPT'
-{text}
-FLINT_FULL_VPN_SCRIPT
-printf '%s' {shlex.quote(json.dumps(baseline, ensure_ascii=True))} > {STATE}/baseline
-printf '%s' {shlex.quote(chr(10).join(domains))} > {STATE}/exceptions
-chmod 700 {STATE}/manage
+trap 'rm -f {STATE}/profile {STATE}/backend.yaml {STATE}/manage {STATE}/baseline {STATE}/exceptions {STATE}/payload.tar; rmdir {STATE}' EXIT
+trap 'exit 1' HUP INT TERM
+cat > {STATE}/payload.tar
+test "$(sha256sum {STATE}/payload.tar | cut -d ' ' -f1)" = {digest}
+tar -xf {STATE}/payload.tar -C {STATE}
+rm -f {STATE}/payload.tar
 trap - EXIT
-exec /bin/sh {STATE}/manage start {shlex.join([token, profile.address, profile.dns, str(profile.mtu), profile.engine])}
+exec /bin/sh {STATE}/manage start {shlex.join([token, profile.address, profile.dns, str(profile.mtu), profile.engine, str(HYSTERIA_SOCKS_PORT)])}
 '''
-    address = _run(ssh.run_with_input(installer, profile.config.encode("ascii"), timeout=60))
+    address = _run(ssh.run_with_input(installer, payload, timeout=60))
     return token, str(IPv4Address(address.splitlines()[-1]))
 
 

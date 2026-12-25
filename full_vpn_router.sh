@@ -18,6 +18,18 @@ expiry_baseline=/tmp/flint-full-vpn.expired-baseline
 exec 9>/tmp/flint-full-vpn.lock
 flock -x 9
 
+input_rule_exists() {
+    # iproute2 appends "[detached]" to a rule whose bridge is down.
+    ip -4 rule show | awk -v device="$1" -v table="$table" '
+        { for (i=1; i<NF; i++) {
+            if ($i=="iif" && $(i+1)==device) input=NR
+            if ($i=="lookup" && $(i+1)==table) route=NR
+        } }
+        input==NR && route==NR {found=1}
+        END {exit !found}
+    '
+}
+
 clear_dns_mappings() {
     for subnet in $(cat "$state/subnets"); do
         for proto in udp tcp; do
@@ -32,6 +44,14 @@ client_running() {
     case "$pid" in ''|*[!0-9]*) return 1 ;; esac
     [ -r "/proc/$pid/cmdline" ] &&
         tr '\000' '\n' < "/proc/$pid/cmdline" | grep -Fxq "$state/profile"
+}
+
+hysteria_running() {
+    [ -s "$state/backend_pid" ] || return 1
+    backend_pid=$(cat "$state/backend_pid")
+    case "$backend_pid" in ''|*[!0-9]*) return 1 ;; esac
+    [ -r "/proc/$backend_pid/cmdline" ] &&
+        tr '\000' '\n' < "/proc/$backend_pid/cmdline" | grep -Fxq "$state/backend.yaml"
 }
 
 exception_dns_running() {
@@ -79,21 +99,23 @@ cleanup() {
             conntrack -D -f ipv4 --reply-dst "$(cat "$state/address")" >/dev/null 2>&1
         fi
         if client_running; then kill "$pid" 2>/dev/null; fi
+        if hysteria_running; then kill "$backend_pid" 2>/dev/null; fi
         ip link del "$vpn" 2>/dev/null
         ip -4 route flush table "$table" 2>/dev/null
         if nft list table inet "$nft_table" >/dev/null 2>&1; then
             nft delete table inet "$nft_table" || return 1
         fi
     fi
-    rm -f "$state/profile" "$state/manage" "$state/phase" "$state/deadline" "$state/baseline" "$state/interfaces" \
+    rm -f "$state/profile" "$state/backend.yaml" "$state/backend_pid" "$state/manage" "$state/phase" "$state/deadline" "$state/baseline" "$state/interfaces" \
           "$state/owned" "$state/token" "$state/filter" "$state/exit_ip" "$state/address" "$state/subnets" "$state/client_pid" "$state/engine" \
-          "$state/exceptions" "$state/direct_owned" "$state/dns.conf" "$state/dns_pid"
+          "$state/exceptions" "$state/direct_owned" "$state/dns.conf" "$state/dns_pid" "$state/peer_routes"
     rmdir "$state"
 }
 
 healthy() {
     case "$(cat "$state/engine" 2>/dev/null || echo wireguard)" in
-        xray|hysteria) client_running || return 1 ;;
+        xray) client_running || return 1 ;;
+        hysteria) client_running && hysteria_running || return 1 ;;
         wireguard) ;;
         *) return 1 ;;
     esac
@@ -113,11 +135,16 @@ healthy() {
         done
     fi
     for dev in $(cat "$state/interfaces"); do
-        ip -4 rule show | grep -Fq "iif $dev lookup $table" &&
+        input_rule_exists "$dev" &&
         iptables -w -C FORWARD -i "$dev" -o "$vpn" -j ACCEPT 2>/dev/null &&
         iptables -w -t mangle -C PREROUTING -i "$dev" -j "$legacy_chain" 2>/dev/null &&
         iptables -w -t nat -C PREROUTING -i "$dev" -j "$legacy_chain" 2>/dev/null || return 1
     done
+    if [ -f "$state/peer_routes" ]; then
+        while read -r subnet dev; do
+            ip -4 route show table "$table" exact "$subnet" | grep -Fq "dev $dev" || return 1
+        done < "$state/peer_routes"
+    fi
 }
 
 case "$1" in
@@ -168,7 +195,8 @@ preflight() { echo PREFLIGHT; exit 1; }
 case "$(cat /etc/glversion)" in 4.9.*) ;; *) preflight ;; esac
 for cmd in ip wg nft iptables iptables-save uci curl conntrack; do command -v "$cmd" >/dev/null || preflight; done
 [ "$(uci -q get mtkhnat.global.enable || echo unknown)" = 0 ] || preflight
-for existing in $(wg show interfaces); do
+peer_interfaces=$(wg show interfaces)
+for existing in $peer_interfaces; do
     # Leave existing inbound WireGuard interfaces in place.
     case "$existing" in moonwg|wgserver) ;; *) preflight ;; esac
 done
@@ -214,17 +242,34 @@ case "$engine" in
         ip -4 addr add "$address" dev "$vpn"
         ;;
     hysteria|xray)
-        [ -c /dev/net/tun ] && [ -x "/usr/bin/$engine" ] || preflight
-        # The client owns the interface, and the manager owns its routing.
-        # Ignore SSH hangup and close the lock descriptor in the child.
+        [ -c /dev/net/tun ] && [ -x /usr/bin/xray ] || preflight
+        if [ "$engine" = hysteria ]; then
+            [ -x /usr/bin/hysteria ] || preflight
+            socks_port=$7
+            if netstat -lnt | grep -q ":$socks_port "; then
+                echo BACKEND_PORT; exit 1
+            fi
+            (
+                trap '' HUP
+                exec 9>&-
+                exec /usr/bin/hysteria client -c "$state/backend.yaml"
+            ) </dev/null >/dev/null 2>&1 &
+            printf '%s\n' "$!" > "$state/backend_pid"
+            attempt=0
+            until netstat -lnt | grep -q "127.0.0.1:$socks_port "; do
+                if ! kill -0 "$!" 2>/dev/null || [ "$attempt" -ge 10 ]; then
+                    echo ENGINE; exit 1
+                fi
+                sleep 1
+                attempt=$((attempt + 1))
+            done
+            rm -f "$state/backend.yaml"
+        fi
+        # Xray owns the interface, and the manager owns its routing.
         (
             trap '' HUP
             exec 9>&-
-            if [ "$engine" = hysteria ]; then
-                exec /usr/bin/hysteria client -c "$state/profile"
-            else
-                exec /usr/bin/xray run -format json -c "$state/profile"
-            fi
+            exec /usr/bin/xray run -format json -c "$state/profile"
         ) </dev/null >/dev/null 2>&1 &
         printf '%s\n' "$!" > "$state/client_pid"
         attempt=0
@@ -235,9 +280,7 @@ case "$engine" in
             sleep 1
             attempt=$((attempt + 1))
         done
-        if [ "$engine" = xray ]; then
-            ip -4 addr add "$address" dev "$vpn"
-        fi
+        ip -4 addr add "$address" dev "$vpn"
         ;;
     *) preflight ;;
 esac
@@ -301,6 +344,20 @@ EOF
     }"
 fi
 
+# Preserve return traffic to inbound WireGuard peers with routes in the main table.
+# Existing firewall policy still decides which connections may cross those interfaces.
+: > "$state/peer_routes"
+peer_forward=""
+for dev in $peer_interfaces; do
+    ip -4 route show table main dev "$dev" scope link |
+        awk '/^[0-9.]+(\/[0-9]+)? / {print $1, dev}' dev="$dev" >> "$state/peer_routes"
+    peer_forward="$peer_forward
+        iifname { \"br-lan\", \"br-guest\", \"br-iot\" } oifname \"$dev\" meta nfproto ipv4 return"
+done
+while read -r subnet dev; do
+    ip -4 route add "$subnet" dev "$dev" table "$table"
+done < "$state/peer_routes"
+
 # nft chains have separate ownership and survive a firewall3 reload.
 # Legacy ACCEPTs cannot override a drop in this forwarding hook.
 cat > "$state/filter" <<EOF
@@ -310,6 +367,7 @@ table inet $nft_table {
         type filter hook forward priority -25; policy accept;
         iifname { "br-lan", "br-guest", "br-iot" } oifname { "br-lan", "br-guest", "br-iot" } return
         iifname { "br-lan", "br-guest", "br-iot" } meta nfproto ipv6 counter drop
+        $peer_forward
         $direct_forward
         iifname { "br-lan", "br-guest", "br-iot" } oifname != "$vpn" counter drop
     }

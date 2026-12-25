@@ -49,14 +49,23 @@ class PinnedProxy:
 
         self.transport = transport
         stop = self.stop = threading.Event()
+        self.clients = set()
+        self.clients_lock = threading.Lock()
+        clients, clients_lock = self.clients, self.clients_lock
 
         class Forward(socketserver.BaseRequestHandler):
             def handle(handler):
                 client = handler.request
+                with clients_lock:
+                    if stop.is_set():
+                        return
+                    clients.add(client)
                 try:
                     client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     with transport.open_channel("direct-tcpip", (LOOPBACK, REMOTE_PORT),
                                                 handler.client_address, timeout=8) as channel:
+                        if stop.is_set():
+                            return
                         channel.settimeout(8)
                         client.settimeout(8)
 
@@ -79,6 +88,9 @@ class PinnedProxy:
                             abort()
                 except (OSError, EOFError, SSHException):
                     return
+                finally:
+                    with clients_lock:
+                        clients.discard(client)
 
         self.server = socketserver.ThreadingTCPServer((LOOPBACK, LOCAL_PORT), Forward)
         self.server.daemon_threads = True
@@ -90,14 +102,17 @@ class PinnedProxy:
                 'umask 077; dir=$(mktemp -d /tmp/flint-pinned.XXXXXX) || exit 1; cfg="$dir/config.json"\n'
                 'pid=; guard=\n'
                 'cleanup() { [ -z "$guard" ] || kill "$guard" 2>/dev/null; '
-                '[ -z "$pid" ] || kill "$pid" 2>/dev/null; rm -f "$cfg"; rmdir "$dir"; }\n'
+                '[ -z "$pid" ] || kill "$pid" 2>/dev/null; rm -f "$cfg" "$dir/client.log"; rmdir "$dir"; }\n'
                 'trap cleanup EXIT; trap "exit 1" HUP INT TERM\n'
                 'IFS= read -r encoded && printf %s "$encoded" | base64 -d > "$cfg" || exit 1\n'
-                f"netstat -lnt | grep -q ':{REMOTE_PORT} ' && exit 1\n"
-                f'{program} </dev/null >/dev/null 2>&1 & pid=$!\n'
-                'i=0; while [ "$i" -lt 5 ]; do sleep 1; kill -0 "$pid" || exit 1; '
+                f"if netstat -lnt | grep -q ':{REMOTE_PORT} '; then echo PORT; exit 1; fi\n"
+                f'{program} </dev/null >"$dir/client.log" 2>&1 & pid=$!\n'
+                'i=0; while [ "$i" -lt 9 ]; do sleep 1; '
+                'if ! kill -0 "$pid" 2>/dev/null; then '
+                'if grep -Eqi "timeout|no recent network activity" "$dir/client.log"; then echo TIMEOUT; else echo FAILED; fi; '
+                'exit 1; fi; '
                 f"if netstat -lnt | grep -q '{LOOPBACK}:{REMOTE_PORT} '; then break; fi; i=$((i+1)); done\n"
-                '[ "$i" -lt 5 ] || exit 1\n'
+                'if [ "$i" -ge 9 ]; then echo TIMEOUT; exit 1; fi\n'
                 # The shell exits when the proxy dies, and the proxy exits when SSH input closes.
                 'exec 3<&0\n'
                 '( IFS= read -r end <&3; kill "$pid" 2>/dev/null ) & guard=$!\n'
@@ -106,8 +121,13 @@ class PinnedProxy:
             self.session.exec_command(script)
             self.session.sendall(base64.b64encode(json.dumps(config).encode()) + b"\n")
             with self.session.makefile("rb") as stream:
-                if stream.readline().strip() != b"READY":
-                    raise RuntimeError(tr("Не удалось запустить отдельный прокси на роутере. Проверь профиль и порт 19883."))
+                status = stream.readline().strip()
+            if status != b"READY":
+                if status == b"PORT":
+                    raise RuntimeError(tr("Порт 19883 на роутере уже занят."))
+                if status == b"TIMEOUT":
+                    raise RuntimeError(tr("Отдельный прокси не успел подключиться к выбранному серверу."))
+                raise RuntimeError(tr("Отдельный прокси завершился при запуске. Проверь профиль сервера."))
             threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
         except BaseException:
             if self.session:
@@ -119,8 +139,19 @@ class PinnedProxy:
         return (not self.stop.is_set() and self.transport.is_active()
                 and not self.session.closed and not self.session.exit_status_ready())
 
+    def connection_count(self):
+        with self.clients_lock:
+            return len(self.clients)
+
     def close(self):
         self.stop.set()
+        with self.clients_lock:
+            clients = tuple(self.clients)
+        for client in clients:
+            try:
+                client.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         try:
             self.session.shutdown_write()
         except (OSError, EOFError, SSHException):

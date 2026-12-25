@@ -2,12 +2,14 @@
 
 from copy import deepcopy
 from ipaddress import ip_address
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from localization import tr
 
 
 def build_guest_config(profile, guest_os, server_ip=""):
+    if guest_os not in {"windows", "linux"}:
+        raise ValueError(tr("Для экспорта выбери Windows или Linux."))
     if profile["protocol"] == "hysteria2":
         return _hysteria_config(profile["uri"], server_ip)
     if profile["protocol"] == "http":
@@ -22,7 +24,7 @@ def build_guest_config(profile, guest_os, server_ip=""):
         "autoOutboundsInterface": "auto",
     }
     if guest_os == "windows":
-        settings.update(dns=["1.1.1.1"], autoSystemWfpBlockLeak=["allexceptlan", "misconfigtun"])
+        settings.update(dns=["1.1.1.1"], autoSystemWfpBlockLeak=["dns", "allexceptlan", "misconfigtun"])
     else:
         settings["autoSystemDnsToGateway"] = True
     return {
@@ -56,7 +58,7 @@ def _hysteria_config(uri, server_ip):
     host = f"[{address}]" if address.version == 6 else str(address)
     server_uri = parsed._replace(netloc=userinfo + separator + host + port_suffix, fragment="").geturl()
     config = {"server": server_uri}
-    if not any(item.startswith("sni=") and item != "sni=" for item in parsed.query.split("&")):
+    if not any(key == "sni" and value for key, value in parse_qsl(parsed.query)):
         config["tls"] = {"sni": parsed.hostname}
     route = {"ipv4": ["0.0.0.0/0"], "ipv6": ["::/0"]}
     route[f"ipv{address.version}Exclude"] = [f"{address}/{address.max_prefixlen}"]

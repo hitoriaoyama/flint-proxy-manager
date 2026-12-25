@@ -321,6 +321,166 @@ MESSAGES = {
         "Connect",
         "连接",
     ),
+    "Порт 19883 на роутере уже занят.": (
+        "Port 19883 is already in use on the router.", "路由器上的端口 19883 已被占用。",
+    ),
+    "Отдельный прокси не успел подключиться к выбранному серверу.": (
+        "The pinned proxy timed out connecting to the selected server.", "固定代理连接所选服务器超时。",
+    ),
+    "Отдельный прокси завершился при запуске. Проверь профиль сервера.": (
+        "The pinned proxy exited on startup. Check the server profile.", "固定代理启动时退出。请检查服务器配置。",
+    ),
+    "Установить Xray и Hysteria 2": (
+        "Install Xray and Hysteria 2", "安装 Xray 和 Hysteria 2",
+    ),
+    "Установить недостающие Xray и Hysteria 2 на роутер?": (
+        "Install the missing Xray and Hysteria 2 clients on the router?", "在路由器上安装缺少的 Xray 和 Hysteria 2 客户端？",
+    ),
+    "Xray и Hysteria 2 установлены. Чтобы запустить маршрутизацию, нужны настройки служб.": (
+        "Xray and Hysteria 2 are installed. Set up the services to start routing.", "已安装 Xray 和 Hysteria 2。请配置服务以启动路由。",
+    ),
+    "Для первичной установки нужен root на Flint 2 с GL.iNet 4.9.x.": (
+        "Initial installation requires root on a Flint 2 running GL.iNet 4.9.x.", "初始安装要求在运行 GL.iNet 4.9.x 的 Flint 2 上使用 root。",
+    ),
+    "Роутер не смог установить {0}.": (
+        "The router could not install {0}.", "路由器无法安装 {0}。",
+    ),
+    "Скачать Xray и Hysteria 2 на ПК": (
+        "Download Xray and Hysteria 2 to PC", "将 Xray 和 Hysteria 2 下载到电脑",
+    ),
+    "Проверенные файлы Xray и Hysteria 2 сохранены на ПК.": (
+        "Verified Xray and Hysteria 2 files were saved to this PC.", "已验证的 Xray 和 Hysteria 2 文件已保存到此电脑。",
+    ),
+    "Контрольная сумма файла {0} не совпала.": (
+        "The checksum for {0} did not match.", "{0} 的校验和不匹配。",
+    ),
+    "Файл {0} не предназначен для архитектуры Flint 2.": (
+        "The {0} file does not match the Flint 2 architecture.", "{0} 文件不支持 Flint 2 的架构。",
+    ),
+    "Комплект для этого роутера и прошивки сохранён: {0}.": (
+        "Recovery kit for this router and firmware saved on {0}.", "此路由器及固件的恢复包已于 {0} 保存。",
+    ),
+    "Список на роутере изменился во время записи. Нажми «Применить» ещё раз.": (
+        "The list on the router changed during the update. Click Apply again.", "更新期间路由器上的列表发生变化，请再次点击“应用”。",
+    ),
+    "DNS не запустился с новым списком. Прежняя конфигурация восстановлена.": (
+        "DNS failed to start with the new list. The previous configuration was restored.", "DNS 无法使用新列表启动，已恢复原配置。",
+    ),
+    "Прежняя конфигурация DNS возвращена. Проверь запуск службы dnsmasq.": (
+        "The previous DNS configuration was restored. Check whether dnsmasq starts.", "已恢复原 DNS 配置，请检查 dnsmasq 是否启动。",
+    ),
+    "Доменные правила из комплекта добавлены.": (
+        "Domain rules were added from the recovery kit.", "已从恢复包添加域名规则。",
+    ),
+    "Список серверов изменился. Запусти замер заново.": (
+        "The server list changed. Start the measurement again.", "服务器列表已更改，请重新开始测速。",
+    ),
+    "Не удалось применить профиль {0}. Автовыбор продолжится.": (
+        "Could not apply profile {0}. Auto Select will continue.", "无法应用配置 {0}，自动选择将继续。",
+    ),
+    "Серверы ответили, но переключение не удалось. Повторю в следующем цикле.": (
+        "Servers responded, but switching failed. Retrying in the next round.", "服务器已响应，但切换失败，将在下一轮重试。",
+    ),
+    "Настроить роутер": ("Set up router", "配置路由器"),
+    "Восстановить из комплекта": ("Restore from recovery kit", "从恢复包还原"),
+    "Компоненты маршрутизации установлены.": ("Routing components are installed.", "路由组件已安装。"),
+    "VPN-сервер выбран ({0}).": ("A VPN server is selected ({0}).", "已选择 VPN 服务器（{0}）。"),
+    "Нужно добавить VPN-сервер.": ("Add a VPN server.", "请添加 VPN 服务器。"),
+    "DNS отвечает": ("DNS responds", "DNS 有响应"),
+    "Для экспорта выбери Windows или Linux.": ("Choose Windows or Linux for export.", "请选择 Windows 或 Linux 作为导出目标。"),
+    "Не удалось подтвердить восстановление предыдущего VPN-профиля.": (
+        "Could not confirm that the previous VPN profile was restored.", "无法确认先前的 VPN 配置已恢复。"),
+    "Не удалось обновить правила маршрутизации.": (
+        "Could not update the routing rules.", "无法更新路由规则。"),
+    "Не удалось вернуть предыдущий скрипт маршрутизации. Копия осталась на роутере.": (
+        "Could not restore the previous routing script. The backup remains on the router.",
+        "无法还原之前的路由脚本。备份仍保存在路由器上。"),
+    "Не удалось вернуть предыдущий профиль Discord Voice. Копия осталась на роутере.": (
+        "Could not restore the previous Discord Voice profile. The backup remains on the router.",
+        "无法还原之前的 Discord 语音配置。备份仍保存在路由器上。"),
+    "Профиль Discord Voice восстановлен. Проверь правила маршрутизации.": (
+        "Discord Voice profile restored. Check the routing rules.", "Discord 语音配置已还原。请检查路由规则。"),
+    "Правило Discord Voice установлено.": ("The Discord Voice rule is installed.", "Discord 语音路由规则已安装。"),
+    "Hysteria 2 не ответила за время замера.": ("The Hysteria 2 latency probe timed out.", "Hysteria 2 延迟测试超时。"),
+    "Xray не ответил за время замера.": ("The Xray latency probe timed out.", "Xray 延迟测试超时。"),
+    "Discord Voice настроен на выбранный сервер.": (
+        "Discord Voice is configured for the selected server.", "Discord 语音已配置为使用选定服务器。"),
+    "Не удалось применить профиль Hysteria 2. Проверь состояние прокси.": (
+        "Could not apply the Hysteria 2 profile. Check the proxy status.", "无法应用 Hysteria 2 配置。请检查代理状态。"),
+    "На роутере занят локальный SOCKS-порт полного VPN.": (
+        "The router's local SOCKS port for Full VPN is in use.", "路由器上全局 VPN 的本地 SOCKS 端口已被占用。"),
+    "Полный VPN включён.": ("Full VPN is on.", "全局 VPN 已开启。"),
+    "HTTPS через прокси работает": ("HTTPS works through the proxy", "代理 HTTPS 测试成功"),
+    "HTTPS через прокси не подтверждён": ("HTTPS through the proxy is unverified", "代理 HTTPS 尚未验证"),
+    "Маршрутизация проверена. {0}": ("Routing verified. {0}", "路由验证通过。{0}"),
+    "Маршрутизация пока не подтверждена. {0}": ("Routing is unverified. {0}", "路由尚未验证。{0}"),
+    "Не удалось прочитать комплект восстановления от {0}.": (
+        "Could not read the recovery kit saved on {0}.", "无法读取 {0} 保存的恢复包。"),
+    "Архив содержит повторяющиеся записи или слишком много файлов.": (
+        "The archive contains duplicate entries or too many files.", "备份包含重复条目或文件过多。"),
+    "Архив содержит недопустимую запись: {0}.": (
+        "The archive contains an invalid entry: {0}.", "备份包含无效条目：{0}。"),
+    "Архив не содержит обязательный файл: {0}.": (
+        "The archive is missing a required file: {0}.", "备份缺少必需的文件：{0}。"),
+    "Распакованная копия превышает предел 160 МБ.": (
+        "The extracted backup exceeds 160 MB.", "解压后的备份超过 160 MB。"),
+    "В копии отсутствует библиотека libevent для redsocks.": (
+        "The backup is missing the libevent library for redsocks.", "备份缺少 redsocks 所需的 libevent 库。"),
+    "Можно вернуть домены из комплекта ({0}).": (
+        "The recovery kit has {0} domains to restore.", "可从恢复包还原 {0} 个域名。"),
+    "Домены и зоны через пробел или запятую, например .ru. Исключения действуют для IPv4-адресов, "
+    "которые Flint 2 получил через DNS. DNS-over-HTTPS и ранее сохранённые в кеше адреса могут обойти сопоставление.": (
+        "Separate domains and suffixes such as .ru with spaces or commas. Exceptions use IPv4 addresses learned by Flint 2 via DNS. "
+        "DNS over HTTPS and previously cached addresses can bypass matching.",
+        "请用空格或逗号分隔域名与后缀（如 .ru）。例外规则使用 Flint 2 通过 DNS 获得的 IPv4 地址。DNS over HTTPS 和已缓存的地址可能绕过匹配。"),
+    "На роутере уже выполняется настройка. Дождись её завершения.": (
+        "Router setup is already running. Wait for it to finish.", "路由器正在配置，请等待完成。"),
+    "Сервер для первичной настройки": ("Server for initial setup", "初始配置使用的服务器"),
+    "Выбрать позже": ("Choose later", "稍后选择"),
+    "Настроить службы и правила Flint 2? DNS будет кратковременно перезапущен, аппаратное ускорение будет отключено.": (
+        "Set up Flint 2 services and rules? DNS will restart briefly and hardware acceleration will be disabled.",
+        "配置 Flint 2 的服务和规则？DNS 将短暂重启，硬件加速将关闭。",
+    ),
+    "Компоненты и правила установлены. Нужно добавить VPN-сервер.": (
+        "Components and rules are ready. Add a VPN server.", "组件和规则已就绪。请添加 VPN 服务器。",
+    ),
+    "Компоненты и правила установлены. Выбранный сервер не прошёл проверку.": (
+        "Components and rules are ready. The selected server failed its check.", "组件和规则已就绪。所选服务器未通过检查。",
+    ),
+    "Компоненты установлены. Контрольный запрос прошёл через выбранный прокси.": (
+        "Components installed. The test request succeeded through the selected proxy.", "组件已安装。测试请求已通过所选代理。",
+    ),
+    "Маршрутизация уже настроена. Текущий VPN-сервер сохранён.": (
+        "Routing is already configured. The current VPN server is in place.", "路由已配置，当前 VPN 服务器已保留。",
+    ),
+    "Discord Voice требует отдельной проверки.": ("Check Discord Voice separately.", "请单独检查 Discord 语音。"),
+    "Не удалось применить правила Discord Voice.": ("Could not apply Discord Voice rules.", "无法应用 Discord 语音规则。"),
+    "Flint 2 не ответил на контрольный DNS-запрос.": ("Flint 2 did not answer the DNS test.", "Flint 2 未响应 DNS 测试。"),
+    "Перед настройкой маршрутизации отключи полный VPN.": ("Turn off Full VPN before setting up routing.", "配置路由前请关闭全局 VPN。"),
+    "Для настройки требуется заводской dnsmasq с поддержкой ipset.": (
+        "Setup requires the stock dnsmasq with ipset support.", "配置需要支持 ipset 的原厂 dnsmasq。",
+    ),
+    "Обнаружена прежняя настройка маршрутизации. Для неё используй восстановление из комплекта.": (
+        "An earlier routing setup was found. Use its recovery kit.", "发现旧版路由配置，请使用对应的恢复包。",
+    ),
+    "На роутере есть неприменённые настройки. Примени их перед установкой.": (
+        "Apply the router's pending settings before installation.", "请先应用路由器未提交的设置。",
+    ),
+    "Один из портов прокси на роутере уже занят.": ("A proxy port on the router is already in use.", "路由器上的一个代理端口已被占用。"),
+    "Роутер не смог проверить файлы настройки.": ("The router could not verify the setup files.", "路由器无法验证配置文件。"),
+    "Не удалось установить штатные пакеты redsocks и ipset.": (
+        "Could not install the stock redsocks and ipset packages.", "无法安装原厂 redsocks 和 ipset 软件包。",
+    ),
+    "Не удалось проверить конфигурации Xray и Discord Voice.": (
+        "Could not validate the Xray and Discord Voice configurations.", "无法验证 Xray 和 Discord 语音配置。",
+    ),
+    "Не удалось отключить ускорение, несовместимое с правилами маршрутизации.": (
+        "Could not disable acceleration that conflicts with routing rules.", "无法关闭与路由规则冲突的加速功能。",
+    ),
+    "Роутер не смог применить правила маршрутизации.": ("The router could not apply the routing rules.", "路由器无法应用路由规则。"),
+    "Не удалось применить настройки DNS.": ("Could not apply the DNS configuration.", "无法应用 DNS 配置。"),
+    "Роутер не прошёл предварительную проверку.": ("The router failed the setup preflight check.", "路由器未通过配置预检。"),
+    "Не удалось завершить настройку маршрутизации.": ("Could not complete routing setup.", "无法完成路由配置。"),
     "Настройка маршрутизации": (
         "Routing Setup",
         "路由设置",
@@ -1831,4 +1991,22 @@ MESSAGES = {
     "Регион прошивки: {0}": ("Firmware region: {0}", "固件地区：{0}"),
     "Заводской: {0}": ("Factory: {0}", "出厂地区：{0}"),
     "Wi-Fi: {0}": ("Wi-Fi: {0}", "Wi-Fi：{0}"),
+    'Открыть программу (.exe)…': ('Open program (.exe)…', '打开程序（.exe）…'),
+    'Нужен Proxifier для Windows. Сохрани профиль, загрузи его в Proxifier через File → Load Profile и полностью закрой выбранную программу, если она уже работает. Правило направляет TCP выбранного файла через постоянный сервер. UDP и другие .exe этим правилом не покрываются.': ('Proxifier for Windows is required. Save the profile, load it in Proxifier via File → Load Profile, and exit the selected program if it is already running. The rule sends TCP from this executable through the pinned server. UDP and other executables are outside this rule.', '需要 Windows 版 Proxifier。保存配置文件，然后在 Proxifier 中通过 File → Load Profile 加载。如果所选程序正在运行，请先彻底退出。此规则会将该程序的 TCP 流量转发到固定服务器，不涵盖 UDP 或其他 .exe。'),
+    'Выбери .exe, путь к которому не содержит точки с запятой.': ('Select an .exe whose path does not contain a semicolon.', '请选择路径不含分号的 .exe。'),
+    'Профиль сохранён: {0}': ('Profile saved: {0}', '配置文件已保存：{0}'),
+    'Сохранить профиль Proxifier…': ('Save Proxifier profile…', '保存 Proxifier 配置…'),
+    'Профиль загружен, Proxifier запущен': ('Profile loaded and Proxifier running', '配置已加载，Proxifier 正在运行'),
+    'Запустить программу': ('Launch program', '启动程序'),
+    'Эта программа требует прав администратора. Убедись, что Proxifier перехватывает процессы с повышенными правами, и подтверди запуск через окно Windows (UAC). Продолжить?': ('This program needs administrator privileges. Make sure Proxifier handles elevated processes, then approve the Windows UAC prompt. Continue?', '此程序需要管理员权限。请确保 Proxifier 可以代理提升权限的进程，然后确认 Windows UAC 提示。是否继续？'),
+    'Загрузить профиль в Proxifier…': ('Load profile in Proxifier…', '在 Proxifier 中加载配置…'),
+    'Proxifier не найден. Установи его из локального комплекта.': ('Proxifier was not found. Install it from the local bundle.', '未找到 Proxifier。请从本地安装包安装。'),
+    'Загрузить профиль Flint в Proxifier? Он заменит активный профиль Proxifier. При необходимости сохрани прежний профиль перед переключением.': ('Load the Flint profile in Proxifier? It will replace the active profile. Save your existing profile first if needed.', '要在 Proxifier 中加载 Flint 配置吗？这会替换当前配置。如有需要，请先保存原有配置。'),
+    'Отключить через (мин., 0 — без таймера)': ('Disconnect after (min, 0 = no timer)', '断开时间（分钟，0 表示关闭计时）'),
+    'Применить таймер': ('Apply timer', '应用计时器'),
+    'Укажи от 0 до 10 080 минут.': ('Enter 0 to 10,080 minutes.', '请输入 0 到 10,080 分钟。'),
+    'Открытых TCP-соединений: {0}': ('Open TCP connections: {0}', '打开的 TCP 连接：{0}'),
+    'Таймер выключен': ('Timer off', '计时器关闭'),
+    'Отключение через {0}': ('Disconnects in {0}', '{0} 后断开'),
+    'Постоянный сервер отключён по таймеру.': ('The pinned server disconnected when its timer expired.', '固定服务器已按计时器断开。'),
 }

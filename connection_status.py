@@ -41,10 +41,13 @@ def read_router_state(ssh):
         *) port=0 ;;
     esac
     printf 'engine=%s\\n' "$engine"
-    if [ "$port" -ne 0 ] && netstat -lnt 2>/dev/null | grep -q "127.0.0.1:$port "; then
+    if [ "$port" -ne 0 ] && netstat -lnt 2>/dev/null |
+       awk -v port="$port" '$4 ~ ("^(127\\.0\\.0\\.1|0\\.0\\.0\\.0|::):" port "$") {{found=1}} END {{exit !found}}'; then
         echo proxy_listening=yes
     fi
-    if iptables -t nat -S PREROUTING 2>/dev/null | grep -E 'br-lan.*--match-set ai_proxy.*REDIRECT' >/dev/null; then
+    if iptables -t nat -S PREROUTING 2>/dev/null | grep -E 'br-lan.*--match-set ai_proxy.*REDIRECT' >/dev/null ||
+       (iptables -t nat -S PREROUTING 2>/dev/null | grep -q 'br-lan.*-j FPM_SELECT_TCP' &&
+        iptables -t nat -S FPM_SELECT_TCP 2>/dev/null | grep -q -- '--match-set ai_proxy.*REDIRECT'); then
         echo selective=yes
     fi
     if pidof https-dns-proxy >/dev/null &&
