@@ -25,16 +25,22 @@ cleanup() {
     trap - EXIT
     set +e
     if [ "$result" -ne 0 ] && [ -f "$dir/redsocks" ]; then
-        cp -p "$dir/redsocks" /etc/redsocks.conf
-        printf '%s\n' "$previous" > "$state/current_engine"
-        if [ "$discord_started" -eq 1 ]; then /etc/init.d/xray-discord stop 6>&- >&2; fi
-        if [ "$enabled_redsocks" -eq 1 ]; then /etc/init.d/redsocks disable >&2; fi
+        restored=1
+        cp -p "$dir/redsocks" /etc/redsocks.conf || restored=0
+        printf '%s\n' "$previous" > "$state/current_engine" || restored=0
+        if [ "$discord_started" -eq 1 ]; then /etc/init.d/xray-discord stop 5>&- 6>&- >&2 || restored=0; fi
+        if [ "$enabled_redsocks" -eq 1 ]; then /etc/init.d/redsocks disable 5>&- 6>&- >&2 || restored=0; fi
         if [ "$previous" = off ]; then
-            /etc/init.d/redsocks stop 6>&- >&2
+            /etc/init.d/redsocks stop 5>&- 6>&- >&2 || restored=0
         else
-            /etc/init.d/redsocks restart 6>&- >&2
+            /etc/init.d/redsocks restart 5>&- 6>&- >&2 || restored=0
         fi
-        /bin/sh "$state/apply.sh" >&2
+        /bin/sh "$state/apply.sh" >&2 || restored=0
+        if [ "$restored" -eq 0 ]; then
+            echo ROUTE_ROLLBACK_FAILED
+            return "$result"
+        fi
+        echo ROUTE_RESTORED
     fi
     rm -f "$dir/redsocks" "$dir/next"
     rmdir "$dir"
@@ -54,7 +60,7 @@ sed "/^redsocks {/,/^}/{
 }" "$dir/redsocks" > "$dir/next"
 /usr/sbin/redsocks -t -c "$dir/next" >/dev/null 2>&1
 mv -f "$dir/next" /etc/redsocks.conf
-/etc/init.d/redsocks restart 6>&- >&2
+/etc/init.d/redsocks restart 5>&- 6>&- >&2
 attempt=0
 until netstat -lnt | grep -q ':12345 '; do
     attempt=$((attempt + 1))
@@ -64,7 +70,7 @@ done
 printf '%s\n' "$1" > "$state/current_engine"
 if [ "$previous" = off ]; then
     discord_started=1
-    /etc/init.d/xray-discord start 6>&- >&2
+    /etc/init.d/xray-discord start 5>&- 6>&- >&2
     for attempt in 1 2 3 4; do
         netstat -lnu | grep -q ':10054 ' && break
         sleep 1

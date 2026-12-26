@@ -895,15 +895,8 @@ def valid_domain(value: str) -> str:
 
 def domains_from_dnsmasq(config: str) -> list[str]:
     domains = set()
-    in_managed = False
     for line in config.splitlines():
         stripped = line.strip()
-        if stripped == DOMAIN_BEGIN:
-            in_managed = True
-            continue
-        if stripped == DOMAIN_END:
-            in_managed = False
-            continue
         if not stripped.startswith("ipset=/") or not stripped.endswith(AI_IPSET_SUFFIX):
             continue
         body = stripped[len("ipset=/"):-len(AI_IPSET_SUFFIX)]
@@ -917,21 +910,24 @@ def domains_from_dnsmasq(config: str) -> list[str]:
 
 
 def dnsmasq_with_domains(config: str, domains: list[str]) -> str:
-    lines = config.splitlines()
     result = []
-    in_managed = False
-    for line in lines:
+    for line in config.splitlines():
         stripped = line.strip()
-        if stripped == DOMAIN_BEGIN:
-            in_managed = True
-            continue
-        if stripped == DOMAIN_END:
-            in_managed = False
-            continue
-        if in_managed:
+        if stripped in {DOMAIN_BEGIN, DOMAIN_END}:
             continue
         if stripped.startswith("ipset=/") and stripped.endswith(AI_IPSET_SUFFIX):
-            continue
+            body = stripped[len("ipset=/"):-len(AI_IPSET_SUFFIX)]
+            entries = body.split("/")
+            unrecognized = []
+            for entry in entries:
+                try:
+                    valid_domain(entry)
+                except ValueError:
+                    unrecognized.append(entry)
+            if not unrecognized:
+                continue
+            if unrecognized != entries:
+                line = "ipset=/" + "/".join(unrecognized) + AI_IPSET_SUFFIX
         result.append(line)
     block = [DOMAIN_BEGIN]
     block.extend(f"ipset=/{domain}{AI_IPSET_SUFFIX}" for domain in sorted(set(domains)))
@@ -1156,7 +1152,7 @@ class ManagerApp:
         ttk.Spinbox(automatic, from_=1, to=1440, textvariable=self.auto_minutes, width=8).pack(anchor="w")
         self.auto_button = ttk.Button(automatic, text=tr("Запустить автовыбор"), command=self.toggle_auto)
         self.auto_button.pack(anchor="w", pady=6)
-        self.auto_status = tk.StringVar(value=tr("Серверы берутся из всех сохранённых подписок."))
+        self.auto_status = tk.StringVar(value=tr("Перед каждым замером обновляются все сохранённые подписки."))
         ttk.Label(automatic, textvariable=self.auto_status, wraplength=720, justify="left").pack(anchor="w")
         ttk.Button(automatic, text=tr("Свернуть в фон"), command=self.hide_window).pack(anchor="w", pady=6)
         fixed = ttk.LabelFrame(automatic, text=tr("Постоянный сервер для приложений"), padding=8)
@@ -1850,8 +1846,14 @@ class ManagerApp:
                 values = dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
                 engine = values.get("engine", "unknown").strip()
                 main_service = values.get(engine, "unknown")
+                if main_service == "up":
+                    health = tr("HTTPS через прокси работает") if routing_bootstrap.proxy_ready(ssh, engine) else tr("HTTPS через прокси не подтверждён")
+                elif engine in routing_bootstrap.PROXY_PORTS:
+                    health = tr("не отвечает на порту")
+                else:
+                    health = tr("Статус недоступен")
                 result = (
-                    tr("Основной: {0} ({1}); Xray: {2}; Hysteria: {3}; redsocks: {4}; Discord: {5}; zapret: {6}", engine, tr("работает") if main_service == 'up' else tr("не отвечает на порту"), values.get('xray', 'unknown'), values.get('hysteria', 'unknown'), values.get('redsocks', 'unknown'), values.get('discord', 'unknown'), values.get('zapret', 'unknown'))
+                    tr("Основной: {0} ({1}); Xray: {2}; Hysteria: {3}; redsocks: {4}; Discord: {5}; zapret: {6}", engine, health, values.get('xray', 'unknown'), values.get('hysteria', 'unknown'), values.get('redsocks', 'unknown'), values.get('discord', 'unknown'), values.get('zapret', 'unknown'))
                 )
                 self.root.after(0, lambda: self.finish_proxy_status(result, None))
             except Exception as exc:
@@ -1865,13 +1867,11 @@ class ManagerApp:
 
     def restart_active_proxy(self) -> None:
         try:
+            if self.auto_cancel is not None:
+                raise RuntimeError(tr("Сначала останови автовыбор."))
             ssh = self.require_connection()
             engine = ssh.read_file("/opt/proxy-rules/current_engine").strip()
-            if engine == "xray":
-                command = "/etc/init.d/xray-manual restart && /opt/proxy-rules/switch-proxy.sh xray"
-            elif engine == "hysteria":
-                command = "/etc/init.d/hysteria-manual restart && /opt/proxy-rules/switch-proxy.sh hysteria"
-            else:
+            if engine not in routing_bootstrap.PROXY_PORTS:
                 raise RuntimeError(tr("Неизвестный активный прокси-движок: {0}", engine or tr("пусто")))
         except Exception as exc:
             self.proxy_status_var.set(tr("Не удалось подготовить перезапуск: {0}", exc))
@@ -1880,9 +1880,16 @@ class ManagerApp:
 
         def worker():
             try:
-                status, out, err = ssh.run(command, timeout=35)
-                if status:
-                    raise RuntimeError((err or out).strip() or tr("Не удалось перезапустить {0}.", engine))
+                command = f"""set -eu
+exec 5>/tmp/flint-general-profile.lock
+flock -n 5
+test "$(cat /opt/proxy-rules/current_engine)" = {engine}
+/etc/init.d/{engine}-manual restart 5>&- >&2
+{self.wait_for_proxy(engine)}
+/bin/sh -c {shlex.quote(routing_bootstrap.activate_proxy(engine))}
+"""
+                status, out, _ = ssh.run(command, timeout=50)
+                self.check_proxy_switch_result(status, out, engine, tr("Не удалось перезапустить {0}.", engine))
                 self.root.after(0, lambda: self.finish_proxy_restart(engine, None))
             except Exception as exc:
                 self.root.after(0, lambda error=str(exc): self.finish_proxy_restart(engine, error))
@@ -2271,7 +2278,7 @@ class ManagerApp:
                 ), parent=dialog):
                     return
             if action == "install" and not messagebox.askyesno(tr("Восстановить маршрутизацию?"),
-                    tr("Установить недостающие компоненты из комплекта этого ПК и перезапустить службы DNS и прокси?"), parent=dialog):
+                    tr("Восстановить недостающие файлы и домены из комплекта этого ПК? Может потребоваться запуск служб или перезапуск DNS."), parent=dialog):
                 return
             if action == "install_clients" and not messagebox.askyesno(tr("Настройка маршрутизации"),
                     tr("Установить недостающие Xray и Hysteria 2 на роутер?"), parent=dialog):
@@ -2304,6 +2311,8 @@ class ManagerApp:
                                 self.switch_general(ssh, profile)
                             except (OSError, EOFError, ValueError, RuntimeError, paramiko.SSHException):
                                 result = tr("Компоненты и правила установлены. Выбранный сервер не прошёл проверку.")
+                                if setup_state == "repaired":
+                                    result = tr("Недостающие компоненты маршрутизации восстановлены.") + "\n" + result
                             else:
                                 self.auto_current = self.profile_key(profile)
                                 self.auto_profile = profile
@@ -2314,13 +2323,18 @@ class ManagerApp:
                                         self.switch_discord_voice(ssh, profile)
                                     except (OSError, EOFError, ValueError, RuntimeError, paramiko.SSHException):
                                         result += "\n" + tr("Discord Voice требует отдельной проверки.")
+                        elif setup_state == "repaired":
+                            result = tr("Недостающие компоненты маршрутизации восстановлены.")
                         elif engine == "off":
                             result = ""
                         else:
                             result = tr("Маршрутизация уже настроена. Текущий VPN-сервер сохранён.")
                         self.root.after(0, self.routing_restored, engine, domains)
                     elif action == "install":
-                        result = routing_recovery.install(ssh, SubscriptionVault._crypt, domains_from_dnsmasq)
+                        result = routing_recovery.install(
+                            ssh, SubscriptionVault._crypt, domains_from_dnsmasq,
+                            repair_bootstrap=lambda: routing_bootstrap.setup(ssh, ()),
+                        )
                         engine = ssh.read_file("/opt/proxy-rules/current_engine").strip()
                         domains = domains_from_dnsmasq(ssh.read_file(DNSMASQ_PATH))
                         self.root.after(0, self.routing_restored, engine, domains)
@@ -2807,40 +2821,57 @@ class ManagerApp:
             return
         self.update_subscriptions([item["id"] for item in self.subscriptions])
 
-    def update_subscriptions(self, subscription_ids: list[str]) -> None:
+    def update_subscriptions(self, subscription_ids: list[str], *, cancel=None, on_complete=None) -> bool:
         if self.subscription_busy:
-            return
+            return False
         selected = [item.copy() for item in self.subscriptions if item["id"] in subscription_ids]
         if not selected:
-            return
+            return False
         self.subscription_busy = True
         self.subscription_status_var.set(tr("Обновляю {0} подписок…", len(selected)))
 
         def fetch_all():
             results = {}
             for index, item in enumerate(selected):
+                if self.closing.is_set() or (cancel is not None and cancel.is_set()):
+                    break
                 self.root.after(0, lambda i=index, sub=item: self.subscription_status_var.set(tr("Обновляю {0}/{1}: {2}…", i + 1, len(selected), sub['name'])))
                 try:
-                    profiles = parse_profiles(item["url"])
-                    results[item["id"]] = (profiles, None)
-                except Exception as exc:
-                    detail = str(exc).replace(item["url"], tr("[адрес подписки]"))
-                    results[item["id"]] = (None, f"{type(exc).__name__}: {detail}")
-            self.root.after(0, lambda: self.finish_subscription_updates(results, subscription_ids))
+                    results[item["id"]] = parse_profiles(item["url"]) or None
+                except Exception:
+                    results[item["id"]] = None
+            if not self.closing.is_set():
+                self.root.after(0, complete, results)
 
-        threading.Thread(target=fetch_all, daemon=True).start()
+        def complete(results):
+            try:
+                auto_refresh = on_complete is not None
+                selection = self.selected_subscription_ids() if auto_refresh else subscription_ids
+                self.finish_subscription_updates(results, selection, preserve_profile=auto_refresh)
+            finally:
+                if on_complete is not None:
+                    on_complete()
 
-    def finish_subscription_updates(self, results: dict, requested_ids: list[str]) -> None:
+        try:
+            threading.Thread(target=fetch_all, daemon=True).start()
+        except RuntimeError:
+            self.subscription_busy = False
+            raise
+        return True
+
+    def finish_subscription_updates(self, results: dict, requested_ids: list[str], *, preserve_profile=False) -> None:
         self.subscription_busy = False
+        if not results:
+            self.refresh_subscription_list(requested_ids)
+            return
         successes = 0
         failures = 0
         for subscription in self.subscriptions:
-            result = results.get(subscription["id"])
-            if result is None:
+            if subscription["id"] not in results:
                 continue
-            profiles, error = result
-            if error:
-                subscription["last_error"] = error
+            profiles = results[subscription["id"]]
+            if profiles is None:
+                subscription["last_error"] = True
                 failures += 1
             else:
                 subscription["profiles"] = profiles
@@ -2858,7 +2889,30 @@ class ManagerApp:
         self.subscription_status_var.set(tr("Обновлено: {0}; ошибок: {1}. {2}", successes, failures, saved_text))
         self.log(tr("Обновление подписок завершено: успешно {0}, с ошибкой {1}.", successes, failures))
         if any(item["id"] in self.active_subscription_ids for item in self.subscriptions):
-            self.load_cached_subscriptions(self.active_subscription_ids)
+            self.load_cached_subscriptions(self.active_subscription_ids, preserve_profile=preserve_profile)
+
+    def refresh_auto_subscriptions(self, cancel):
+        complete = threading.Event()
+
+        def begin():
+            if cancel.is_set() or self.closing.is_set():
+                complete.set()
+            elif self.subscription_busy:
+                self.root.after(150, begin)
+            else:
+                try:
+                    ids = [item["id"] for item in self.subscriptions]
+                    if self.update_subscriptions(ids, cancel=cancel, on_complete=complete.set):
+                        return
+                except RuntimeError:
+                    self.log(tr("Не удалось запустить обновление подписок. Использую сохранённые серверы."))
+                complete.set()
+
+        self.root.after(0, self.auto_status.set, tr("Обновляю все подписки перед замером…"))
+        self.root.after(0, begin)
+        while not cancel.is_set() and not self.closing.is_set():
+            if complete.wait(0.2):
+                break
 
     def use_selected_subscriptions(self) -> None:
         selected = self.selected_subscription_ids()
@@ -2867,7 +2921,9 @@ class ManagerApp:
             return
         self.load_cached_subscriptions(selected)
 
-    def load_cached_subscriptions(self, subscription_ids: list[str]) -> None:
+    def load_cached_subscriptions(self, subscription_ids: list[str], *, preserve_profile=False) -> None:
+        current = self.profile_combo.current() if preserve_profile else -1
+        selected = self.profiles[current] if 0 <= current < len(self.profiles) else None
         profiles = []
         for subscription in self.subscriptions:
             if subscription["id"] not in subscription_ids:
@@ -2879,9 +2935,17 @@ class ManagerApp:
                 profiles.append(profile)
         if not profiles:
             self.subscription_status_var.set(tr("В выбранных подписках нет кэшированных серверов. Обнови их."))
+            if preserve_profile:
+                self.set_profiles([])
             return
         self.active_subscription_ids = list(subscription_ids)
         self.set_profiles(profiles)
+        if selected is not None:
+            key = self.profile_key(selected)
+            for index, profile in enumerate(profiles):
+                if profile["subscription_id"] == selected.get("subscription_id") and self.profile_key(profile) == key:
+                    self.profile_combo.current(index)
+                    break
         self.ping_var.set(tr("Профили загружены из локального кэша подписок"))
         self.log(tr("Показано серверов из подписок: {0}", len(profiles)))
 
@@ -2931,8 +2995,8 @@ class ManagerApp:
                 raise ValueError(tr("Интервал должен быть от 1 до 1440 минут."))
             if self.ping_running:
                 raise ValueError(tr("Дождись окончания ручного замера."))
-            if not any(s.get("profiles") for s in self.subscriptions):
-                raise ValueError(tr("Сначала обнови хотя бы одну подписку."))
+            if not self.subscriptions:
+                raise ValueError(tr("Сначала добавь ссылку подписки."))
         except Exception as exc:
             messagebox.showerror(tr("Автовыбор"), str(exc))
             return
@@ -2982,6 +3046,9 @@ class ManagerApp:
                 while not cancel.is_set():
                     try:
                         ssh.check_connection()
+                        self.refresh_auto_subscriptions(cancel)
+                        if cancel.is_set() or self.closing.is_set():
+                            return
                         result = self.auto_round(ssh, quality, cancel, switch, follow_voice)
                         if cancel.is_set():
                             return
@@ -3150,11 +3217,17 @@ class ManagerApp:
             return tr("{0} Жду повторного замера ({1}/{2}).",
                       summary, quality.rounds, quality_selection.REQUIRED_ROUNDS)
         event = "proxy_quality_recovery" if current in samples and samples[current] is None else "proxy_quality"
-        if not switch(challenger, profiles[challenger], event):
-            quality.challenger = None
-            quality.rounds = 0
-            return tr("Серверы ответили, но переключение не удалось. Повторю в следующем цикле.")
-        return tr("Переключено по качеству: {0}", summary)
+        for key in quality.confirmed(current, samples):
+            if cancel.is_set():
+                return ""
+            if self.auto_current != current:
+                # The previous switch may have left the active route unknown.
+                break
+            if switch(key, profiles[key], event):
+                quality.reset_challenger()
+                return tr("Переключено по качеству: {0}", self.quality_summary(quality, key, profiles[key]["name"]))
+        quality.reset_challenger()
+        return tr("Серверы ответили, но переключение не удалось. Повторю в следующем цикле.")
 
     @staticmethod
     def quality_summary(quality, key, name):
@@ -3644,26 +3717,53 @@ exit 1
             return
         bootstrapped = ssh.run("test -s /opt/proxy-rules/fpm-bootstrap")[0] == 0
         config = general_config(profile, listen="127.0.0.1" if bootstrapped else "0.0.0.0")
-        status, _, _ = self.apply_router_profile(ssh, "xray", config)
-        if status:
-            raise RuntimeError(tr("Роутер не переключил основной прокси на Xray."))
+        self.apply_router_profile(ssh, "xray", config)
 
     def apply_hysteria_profile(self, ssh: RouterSSH, profile: dict) -> None:
         original = ssh.read_file("/etc/hysteria/config.yaml")
         updated = hysteria_config(original, profile)
-        status, _, _ = self.apply_router_profile(ssh, "hysteria", updated)
-        if status:
-            raise RuntimeError(tr("Не удалось применить профиль Hysteria 2. Проверь состояние прокси."))
+        self.apply_router_profile(ssh, "hysteria", updated, original=original)
 
     @staticmethod
-    def apply_router_profile(ssh, engine, updated):
+    def wait_for_proxy(engine):
+        port = routing_bootstrap.PROXY_PORTS[engine]
+        return f"""for attempt in 1 2 3 4 5 6; do
+    if netstat -lnt | grep -q ':{port} '; then break; fi
+    sleep 1
+done"""
+
+    @staticmethod
+    def check_proxy_switch_result(status, out, engine, default_message):
+        if not status:
+            return
+        markers = out.splitlines()
+        if "ROUTE_ROLLBACK_FAILED" in markers:
+            raise ProfileRollbackError(tr("Не удалось вернуть предыдущий маршрут. Резервная копия осталась на роутере."))
+        if "PROFILE_ROLLBACK_FAILED" in markers:
+            raise ProfileRollbackError(tr("Не удалось подтвердить восстановление предыдущего VPN-профиля."))
+        if "PROFILE_STALE" in markers:
+            raise RuntimeError(tr("VPN-профиль изменился на роутере. Повтори переключение."))
+        if "PROXY_UNREACHABLE" in markers:
+            name = {"xray": "Xray", "hysteria": "Hysteria 2"}[engine]
+            raise RuntimeError(tr("Сервер {0} не прошёл контрольный HTTPS-запрос. Прежняя маршрутизация сохранена.", name))
+        if "ROUTE_RESTORED" in markers:
+            raise RuntimeError(tr("Переключение прокси не удалось. Предыдущий маршрут восстановлен."))
+        raise RuntimeError(default_message)
+
+    @staticmethod
+    def apply_router_profile(ssh, engine, updated, *, original=None):
         config = {"xray": "/etc/xray_manual/config.json", "hysteria": "/etc/hysteria/config.yaml"}[engine]
+        compare = ""
+        if original is not None:
+            digest = hashlib.sha256(original.encode("utf-8")).hexdigest()
+            compare = f'test "$(sha256sum "$config" | cut -d " " -f1)" = {digest} || {{ echo PROFILE_STALE; exit 1; }}'
         command = f"""set -eu
 umask 077
 exec 5>/tmp/flint-general-profile.lock
 flock -n 5
 config={config}
 service=/etc/init.d/{engine}-manual
+{compare}
 stage=$(mktemp "${{config}}.XXXXXX")
 backup="$stage.backup"
 changed=0
@@ -3691,28 +3791,29 @@ cp -p "$config" "$backup"
 changed=1
 mv -f "$stage" "$config"
 "$service" restart 5>&- >&2
-if [ {engine} = hysteria ]; then
-    sleep 2
-    pgrep -f '[h]ysteria client -c /etc/hysteria/config.yaml' >/dev/null
-fi
-/opt/proxy-rules/switch-proxy.sh {engine} 5>&-
+{ManagerApp.wait_for_proxy(engine)}
+/bin/sh -c {shlex.quote(routing_bootstrap.activate_proxy(engine))}
 """
-        result = ssh.run_with_input(command, updated.encode("utf-8"), timeout=50)
-        if result[0] and "PROFILE_ROLLBACK_FAILED" in result[1].splitlines():
-            raise ProfileRollbackError(tr("Не удалось подтвердить восстановление предыдущего VPN-профиля."))
-        return result
+        status, out, _ = ssh.run_with_input(command, updated.encode("utf-8"), timeout=50)
+        message = {"xray": "Роутер не переключил основной прокси на Xray.",
+                   "hysteria": "Не удалось применить профиль Hysteria 2. Проверь состояние прокси."}
+        ManagerApp.check_proxy_switch_result(status, out, engine, tr(message[engine]))
 
     def use_hysteria(self) -> None:
         if self.auto_cancel is not None:
             messagebox.showinfo(tr("Автовыбор"), tr("Сначала останови автовыбор."))
             return
-        self.auto_current = None
-        self.auto_profile = None
         try:
             ssh = self.require_connection()
-            status, out, err = ssh.run("/opt/proxy-rules/switch-proxy.sh hysteria", timeout=40)
-            if status:
-                raise RuntimeError((err or out).strip() or tr("Не удалось вернуть Hysteria."))
+            script = f"""set -eu
+exec 5>/tmp/flint-general-profile.lock
+flock -n 5
+/bin/sh -c {shlex.quote(routing_bootstrap.activate_proxy("hysteria"))}
+"""
+            status, out, _ = ssh.run(script, timeout=40)
+            self.check_proxy_switch_result(status, out, "hysteria", tr("Не удалось вернуть Hysteria."))
+            self.auto_current = None
+            self.auto_profile = None
             self.engine_var.set(tr("Основной прокси: hysteria"))
             self.record_event("proxy_hysteria")
             self.log(tr("Основной прокси возвращён на Hysteria."))
@@ -3870,9 +3971,12 @@ fi
             original = ssh.read_file(DNSMASQ_PATH)
             live = set(domains_from_dnsmasq(original))
             domains = sorted((live - (self.domain_baseline - selected)) | (selected - self.domain_baseline))
+            if set(domains) == live:
+                self.load_router_domains(domains)
+                self.domain_feedback.set(tr("Список доменов на роутере уже актуален."))
+                return
             updated = dnsmasq_with_domains(original, domains)
-            if updated != original:
-                routing_recovery.apply_dnsmasq(ssh, original, updated)
+            routing_recovery.apply_dnsmasq(ssh, original, updated)
             self.load_router_domains(domains)
             self.log(tr("Список проксируемых сайтов обновлён: {0} доменов.", len(domains)))
             messagebox.showinfo(tr("Готово"), tr("Список применён: {0} доменов. DNS на роутере перезапущен.", len(domains)))

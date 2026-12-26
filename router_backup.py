@@ -1,5 +1,4 @@
 """Local, authenticated backup of GL settings and Flint Proxy Manager router files."""
-import hashlib
 import io
 import os
 import posixpath
@@ -11,8 +10,10 @@ import zipfile
 from pathlib import Path
 
 from localization import tr
+import router_restore
+from router_restore import checked
 
-from routing_recovery import FILES, OPTIONAL_FILES, SERVICES, checked, identity
+from routing_recovery import FILES, OPTIONAL_FILES, SERVICES, identity
 
 MAGIC = b'FLINT-BACKUP-1\x00'
 LIMIT = 160 * 1024 * 1024
@@ -35,13 +36,14 @@ def download(ssh, path):
         return data
 
 
-def size_and_check(data, system, *, external_libevent=False):
+def inspect_archive(data, system, *, external_libevent=False):
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
         members = {}
         size = 0
         for member in archive:
             name = member.name.removeprefix('./')
-            if not name or posixpath.normpath(name) != name or name.startswith('/') or '..' in name.split('/'):
+            if (not name or name == "." or posixpath.normpath(name) != name or name.startswith('/')
+                    or '..' in name.split('/') or any(ord(char) < 32 or ord(char) == 127 for char in name)):
                 raise ValueError(tr("Небезопасный путь в архиве."))
             if name in members:
                 # GL.iNet's sysupgrade lists these files twice. Accept identical
@@ -50,6 +52,9 @@ def size_and_check(data, system, *, external_libevent=False):
                 if (system and name in REPEATED_SYSUPGRADE_FILES and prior.isfile() and member.isfile()
                         and prior.size == member.size <= 1024 * 1024
                         and archive.extractfile(prior).read() == archive.extractfile(member).read()):
+                    size += member.size
+                    if size > LIMIT:
+                        raise ValueError(tr("Распакованная копия превышает предел 160 МБ."))
                     continue
                 raise ValueError(tr("Архив содержит повторяющиеся записи или слишком много файлов."))
             if len(members) >= 10000:
@@ -96,7 +101,21 @@ def size_and_check(data, system, *, external_libevent=False):
             library = members.get(LIBEVENT_LINK)
             if library and library.issym() and "usr/lib/" + library.linkname not in members and not external_libevent:
                 raise ValueError(tr("В копии отсутствует библиотека libevent для redsocks."))
-        return size
+        return size, members
+
+
+def restore_manifest(settings, routing):
+    members = {**settings, **routing}
+    for name in settings.keys() & routing.keys():
+        if settings[name].type != routing[name].type:
+            raise ValueError(tr("Архив содержит недопустимую запись: {0}.", name))
+    for name in members:
+        parent = posixpath.dirname(name)
+        while parent:
+            if parent in members and not members[parent].isdir():
+                raise ValueError(tr("Небезопасный путь в архиве."))
+            parent = posixpath.dirname(parent)
+    return "".join(f'{"dir" if member.isdir() else "file"} {name}\n' for name, member in members.items()).encode()
 
 
 def capture(ssh, filename, crypt):
@@ -133,11 +152,14 @@ def capture(ssh, filename, crypt):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, 'w') as z:
             z.writestr('device', ident)
+            manifests = []
             for name in ('settings.tgz', 'routing.tgz', 'packages.txt'):
                 data = download(ssh, tmp + '/' + name)
                 if name.endswith('.tgz'):
-                    size_and_check(data, name == 'settings.tgz')
+                    _, members = inspect_archive(data, name == 'settings.tgz')
+                    manifests.append(members)
                 z.writestr(name, data)
+            restore_manifest(*manifests)
     finally:
         ssh.run(f'rm -f {tmp}/settings.tgz {tmp}/routing.tgz {tmp}/packages.txt; rmdir {tmp}')
     payload = buf.getvalue()
@@ -162,32 +184,26 @@ def restore(ssh, filename, crypt):
     if not raw.startswith(MAGIC):
         raise ValueError(tr("Выбери копию .flintbackup, созданную этим приложением."))
     with zipfile.ZipFile(io.BytesIO(crypt(raw[len(MAGIC):], False))) as z:
+        names = ('device', 'settings.tgz', 'routing.tgz', 'packages.txt')
+        if sorted(z.namelist()) != sorted(names) or sum(z.getinfo(n).file_size for n in names) > LIMIT:
+            raise ValueError(tr("Копия содержит неполный или слишком большой набор файлов."))
+        if z.getinfo('device').file_size > 8192 or z.getinfo('packages.txt').file_size > 2 * 1024 * 1024:
+            raise ValueError(tr("Копия содержит неполный или слишком большой набор файлов."))
         saved = z.read('device').decode()
         if identity(ssh) != saved:
             raise ValueError(tr("Нужен тот же Flint 2 с исходной прошивкой: ") + ' / '.join(saved.splitlines()[:3]))
         archives = {n: z.read(n) for n in ('settings.tgz', 'routing.tgz')}
         packages = z.read('packages.txt').decode().splitlines()
-    settings_size = size_and_check(archives['settings.tgz'], True)
-    with tarfile.open(fileobj=io.BytesIO(archives['routing.tgz']), mode='r:gz') as archive:
-        library = next((m for m in archive if m.name.removeprefix('./') == LIBEVENT_LINK), None)
+    settings_size, settings = inspect_archive(archives['settings.tgz'], True)
+    routing_size, routing = inspect_archive(archives['routing.tgz'], False, external_libevent=True)
+    library = routing.get(LIBEVENT_LINK)
     # Older backups stored just the link. They are usable when the target is already installed.
-    external = bool(library and library.issym() and LIBEVENT_TARGET.fullmatch(library.linkname)
-                    and ssh.run(f"test -s /usr/lib/{library.linkname}")[0] == 0)
-    needed = settings_size + size_and_check(archives['routing.tgz'], False, external_libevent=external)
-    tmp = '/tmp/flint-restore-' + uuid.uuid4().hex
-    checked(ssh.run(f'umask 077; mkdir {tmp}'))
-    try:
-        for mount, size in [('/tmp', sum(map(len, archives.values()))), ('/overlay', needed)]:
-            free = int(checked(ssh.run(f"df -Pk {mount} | tail -1 | awk '{{print $4}}'")).strip()) * 1024
-            if free < size + 4*1024*1024:
-                raise ValueError(tr("Недостаточно места в ") + mount)
-        current = set(checked(ssh.run('opkg list-installed')).splitlines())
-        for name, data in archives.items():
-            dest = tmp + '/' + name
-            checked(ssh.run_with_input(f"umask 077; cat > {dest} && echo '{hashlib.sha256(data).hexdigest()}  {dest}' | sha256sum -c -", data, timeout=240))
-        checked(ssh.run(f'cd / && sysupgrade -r {tmp}/settings.tgz && tar -xzpf {tmp}/routing.tgz', timeout=240))
-    finally:
-        ssh.run(f'rm -f {tmp}/settings.tgz {tmp}/routing.tgz; rmdir {tmp}')
+    if library and library.issym() and "usr/lib/" + library.linkname not in routing:
+        target = f'/usr/lib/{library.linkname}'
+        if ssh.run(f"test -s {target} && test ! -L {target}")[0]:
+            raise ValueError(tr("В копии отсутствует библиотека libevent для redsocks."))
+    current = set(checked(ssh.run('opkg list-installed')).splitlines())
+    router_restore.apply(ssh, archives, restore_manifest(settings, routing), settings_size + routing_size)
     missing = [p for p in packages if p not in current]
     return (tr("Файлы восстановлены. Перезагрузи роутер и подключись по адресу и паролю из копии.") +
             (tr("\nПроверь отдельно пакеты (отсутствуют или другая версия): ") + ', '.join(missing) if missing else ''))

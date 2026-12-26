@@ -46,6 +46,7 @@ ERRORS = {
     "VPN_ACTIVE": "Перед настройкой маршрутизации отключи полный VPN.",
     "DNS_SUPPORT": "Для настройки требуется заводской dnsmasq с поддержкой ipset.",
     "EXISTING": "Обнаружена прежняя настройка маршрутизации. Для неё используй восстановление из комплекта.",
+    "PROFILE_MISSING": "Отсутствует конфигурация активного VPN. Восстанови её из комплекта.",
     "PENDING_UCI": "На роутере есть неприменённые настройки. Примени их перед установкой.",
     "PORTS": "Один из портов прокси на роутере уже занят.",
     "TRANSFER": "Роутер не смог проверить файлы настройки.",
@@ -54,6 +55,7 @@ ERRORS = {
     "ACCEL": "Не удалось отключить ускорение, несовместимое с правилами маршрутизации.",
     "RULES": "Роутер не смог применить правила маршрутизации.",
     "RULES_ROLLBACK": "Не удалось вернуть предыдущий скрипт маршрутизации. Копия осталась на роутере.",
+    "FIREWALL_ROLLBACK": "Не удалось вернуть прежние правила межсетевого экрана. Копия осталась на роутере.",
     "DNS_APPLY": "Не удалось применить настройки DNS.",
 }
 
@@ -217,26 +219,21 @@ def verified_asset(name, cache, url, digest, size_limit):
 
 
 def setup(ssh, domains):
-    status, _, _ = ssh.run("grep -qx 1 /opt/proxy-rules/fpm-bootstrap 2>/dev/null")
-    if status == 0:
+    status, _, _ = ssh.run("test ! -L /opt/proxy-rules/fpm-bootstrap && grep -qx 1 /opt/proxy-rules/fpm-bootstrap 2>/dev/null")
+    if status == 0 and ssh.run("test -f /opt/proxy-rules/apply.sh")[0] == 0:
         update_rules(ssh)
-    if not routing_recovery.missing(ssh, require_voice=False):
+    if not routing_recovery.missing(ssh, allow_inactive=True, require_voice=False):
         return "existing"
     script = (SCRIPT_DIR / "routing_bootstrap_router.sh").read_text(encoding="utf-8")
     # The same router-side preflight runs before streaming files and before mutation.
-    preflight = script.split('cat > "$dir/payload.tar"', 1)[0]
-    code, out, _ = ssh.run_with_input("/bin/sh -s", (preflight + "\necho PREFLIGHT_OK\n").encode())
+    code, out, _ = ssh.run_with_input("/bin/sh -s -- check", script.encode())
     if code:
         raise RuntimeError(tr(ERRORS.get(out.strip(), "Роутер не прошёл предварительную проверку.")))
-    if out.strip() == "EXISTS":
-        install_clients(ssh)
-        if missing := routing_recovery.missing(ssh, allow_inactive=True, require_voice=False):
-            raise RuntimeError(tr("Требуется настроить: ") + ", ".join(missing))
-        return "existing"
-    if out.strip() != "PREFLIGHT_OK":
+    if out.strip() not in {"PREFLIGHT_OK", "REPAIR"}:
         raise RuntimeError(tr("Роутер не прошёл предварительную проверку."))
     packages = {}
-    if ssh.run("command -v ipset >/dev/null && test -x /usr/sbin/redsocks && test -x /etc/init.d/redsocks")[0]:
+    if ssh.run("command -v ipset >/dev/null && test -x /usr/sbin/redsocks && test -x /etc/init.d/redsocks "
+               "&& test -s /usr/lib/libevent_core-2.1.so.7 && test -s /etc/redsocks.conf")[0]:
         packages = {name: prepare_package(name, cache_path()) for name in PACKAGES}
     install_clients(ssh)
     archive = payload(domains, packages, script)
@@ -255,9 +252,11 @@ tar -xOf "$dir/payload.tar" bootstrap.sh > "$dir/bootstrap.sh"
 """
     code, out, _ = ssh.run_with_input(command, archive, timeout=150)
     result = out.strip().splitlines()[-1] if out.strip() else ""
-    if code or result not in {"READY", "EXISTS"}:
+    if code or result not in {"READY", "REPAIRED"}:
         raise RuntimeError(tr(ERRORS.get(result, "Не удалось завершить настройку маршрутизации.")))
-    return "ready" if result == "READY" else "existing"
+    if missing := routing_recovery.missing(ssh, allow_inactive=True, require_voice=False):
+        raise RuntimeError(tr("После установки требуется проверить: ") + ", ".join(missing))
+    return result.lower()
 
 
 def update_rules(ssh):
@@ -270,7 +269,7 @@ exec 9>/tmp/flint-bootstrap.lock
 flock -n 9 || {{ echo BUSY; exit 1; }}
 if [ -e /tmp/flint-full-vpn ]; then echo VPN_ACTIVE; exit 1; fi
 state=/opt/proxy-rules
-if ! grep -qx 1 "$state/fpm-bootstrap"; then exit 0; fi
+if [ -L "$state/fpm-bootstrap" ] || ! grep -qx 1 "$state/fpm-bootstrap"; then exit 0; fi
 test -x "$state/apply.sh" && test ! -L "$state/apply.sh"
 dir=$(mktemp -d "$state/.update.XXXXXX")
 changed=0
@@ -311,13 +310,81 @@ def router_dns_ready(ssh):
     return ssh.run("nslookup example.org 127.0.0.1 >/dev/null 2>&1", timeout=6)[0] == 0
 
 
+PROXY_PORTS = {"xray": 10808, "hysteria": 10810}
+
+
+def proxy_probe(port):
+    return (
+        f"curl -q -4 --noproxy '' --socks5-hostname 127.0.0.1:{port} --connect-timeout 4 --max-time 7 "
+        "--fail --silent https://1.1.1.1/cdn-cgi/trace | grep -q '^ip='"
+    )
+
+
+def activate_proxy(engine):
+    """Verify the listener and guard the older router script against partial writes."""
+    port = PROXY_PORTS[engine]
+    return f"""set -eu
+umask 077
+{proxy_probe(port)} || {{ echo PROXY_UNREACHABLE; exit 1; }}
+state=/opt/proxy-rules
+if [ -s "$state/fpm-bootstrap" ]; then
+    exec "$state/switch-proxy.sh" {engine}
+fi
+
+dir=$(mktemp -d /etc/.flint-active-proxy.XXXXXX)
+changed=0
+cleanup() {{
+    code=$?
+    trap - EXIT
+    restored=1
+    if [ "$code" -ne 0 ] && [ "$changed" -eq 1 ]; then
+        if ! cmp -s "$dir/redsocks" /etc/redsocks.conf || ! redsocks_running; then
+            cp -p "$dir/redsocks" /etc/redsocks.conf || restored=0
+            /etc/init.d/redsocks restart 5>&- >&2 || restored=0
+        fi
+        if ! cmp -s "$dir/engine" "$state/current_engine"; then
+            cp -p "$dir/engine" "$state/current_engine" || restored=0
+        fi
+        if [ -f "$dir/discord" ]; then iptables-restore -w --noflush < "$dir/discord" || restored=0; fi
+        redsocks_running || restored=0
+        if [ "$restored" -eq 0 ]; then
+            echo ROUTE_ROLLBACK_FAILED
+            return "$code"
+        fi
+        echo ROUTE_RESTORED
+    fi
+    rm -f "$dir/redsocks" "$dir/engine" "$dir/discord" "$dir/discord.rules"
+    rmdir "$dir"
+    return "$code"
+}}
+redsocks_running() {{
+    netstat -lntp | awk '$4 ~ /:12345$/ && $NF ~ /\\/redsocks$/ {{ok=1}} END {{exit !ok}}'
+}}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+cp -p /etc/redsocks.conf "$dir/redsocks"
+cp -p "$state/current_engine" "$dir/engine"
+iptables -w -t mangle -S > "$dir/discord.rules"
+if grep -qx -- '-N DISCORD_TPROXY' "$dir/discord.rules"; then
+    command -v iptables-restore >/dev/null
+    {{
+        printf '*mangle\\n-F DISCORD_TPROXY\\n'
+        sed -n '/^-A DISCORD_TPROXY /p' "$dir/discord.rules"
+        printf 'COMMIT\\n'
+    }} > "$dir/discord"
+fi
+changed=1
+"$state/switch-proxy.sh" {engine} 5>&- >&2
+test "$(cat "$state/current_engine")" = {engine}
+awk '/^redsocks[[:space:]]*[{{]/ {{found=1}} /^[}}]/ {{found=0}}
+     found && $0 ~ /^[[:space:]]*port[[:space:]]*=[[:space:]]*{port};/ {{ok=1}}
+     END {{exit !ok}}' /etc/redsocks.conf
+redsocks_running
+"""
+
+
 def proxy_ready(ssh, engine):
-    port = {"xray": 10808, "hysteria": 10810}.get(engine)
+    port = PROXY_PORTS.get(engine)
     if port is None:
         return False
-    status, _, _ = ssh.run(
-        f"curl -q -4 --noproxy '' --socks5-hostname 127.0.0.1:{port} --connect-timeout 4 --max-time 7 "
-        "--fail --silent https://1.1.1.1/cdn-cgi/trace | grep -q '^ip='",
-        timeout=9,
-    )
-    return status == 0
+    return ssh.run(proxy_probe(port), timeout=9)[0] == 0

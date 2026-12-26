@@ -11,7 +11,7 @@ a = Analysis(
     pathex=[],
     binaries=[(str(abi3t), '.')] if abi3t.is_file() else [],
     datas=[(name, '.') for name in ('full_vpn_router.sh', 'routing_bootstrap_router.sh',
-                                     'routing_bootstrap_rules.sh', 'routing_bootstrap_switch.sh')],
+                                     'routing_bootstrap_rules.sh', 'routing_bootstrap_switch.sh', 'router_restore.sh')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

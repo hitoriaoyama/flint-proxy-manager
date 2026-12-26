@@ -30,6 +30,46 @@ input_rule_exists() {
     '
 }
 
+collect_peer_routes() {
+    devices=$(wg show interfaces) || return 1
+    for dev in $devices; do
+        # Interface names are also used as quoted values in the nftables file.
+        case "$dev" in ""|*[!a-zA-Z0-9._-]*) return 1 ;; esac
+        [ "$dev" != "$vpn" ] || return 1
+        allowed=$(wg show "$dev" allowed-ips) || return 1
+        # Reject tunnels advertising a default route or split defaults.
+        if printf '%s\n' "$allowed" | cut -f2- |
+            grep -Eq '(^|[ ,[:space:]])[^ ,[:space:]]+/(0|1)($|[ ,[:space:]])'; then
+            return 1
+        fi
+        ipv4_routes=$(ip -4 route show table all dev "$dev") || return 1
+        ipv6_routes=$(ip -6 route show table all dev "$dev") || return 1
+        if printf '%s\n' "$ipv4_routes" "$ipv6_routes" |
+            grep -Eq '^(default|[0-9a-fA-F.:]+/(0|1))([[:space:]]|$)'; then
+            return 1
+        fi
+        routes=$(ip -4 route show table main dev "$dev" scope link) || return 1
+        printf '%s\n' "$routes" |
+            awk -v dev="$dev" '/^[0-9.]+(\/[0-9]+)? / && !seen[$1]++ {print $1, dev}'
+    done
+}
+
+install_peer_routes() {
+    while read -r subnet dev; do
+        ip -4 route add "$subnet" dev "$dev" table "$table" || return 1
+        printf '        iifname { "br-lan", "br-guest", "br-iot" } oifname "%s" ip daddr %s ct direction reply ct state established,related counter return\n' "$dev" "$subnet"
+    done < "$state/peer_routes"
+}
+
+peer_routes_healthy() {
+    while read -r subnet dev; do
+        ip -4 route show table "$table" exact "$subnet" |
+            awk -v device="$dev" '{
+                for (i=1; i<NF; i++) if ($i=="dev" && $(i+1)==device) found=1
+            } END {exit !found}' || return 1
+    done < "$state/peer_routes"
+}
+
 clear_dns_mappings() {
     for subnet in $(cat "$state/subnets"); do
         for proto in udp tcp; do
@@ -141,9 +181,7 @@ healthy() {
         iptables -w -t nat -C PREROUTING -i "$dev" -j "$legacy_chain" 2>/dev/null || return 1
     done
     if [ -f "$state/peer_routes" ]; then
-        while read -r subnet dev; do
-            ip -4 route show table "$table" exact "$subnet" | grep -Fq "dev $dev" || return 1
-        done < "$state/peer_routes"
+        peer_routes_healthy || return 1
     fi
 }
 
@@ -195,11 +233,7 @@ preflight() { echo PREFLIGHT; exit 1; }
 case "$(cat /etc/glversion)" in 4.9.*) ;; *) preflight ;; esac
 for cmd in ip wg nft iptables iptables-save uci curl conntrack; do command -v "$cmd" >/dev/null || preflight; done
 [ "$(uci -q get mtkhnat.global.enable || echo unknown)" = 0 ] || preflight
-peer_interfaces=$(wg show interfaces)
-for existing in $peer_interfaces; do
-    # Leave existing inbound WireGuard interfaces in place.
-    case "$existing" in moonwg|wgserver) ;; *) preflight ;; esac
-done
+if ! collect_peer_routes > "$state/peer_routes"; then echo WG_CONFLICT; exit 1; fi
 ip -br link show | grep -Eq '^tun[0-9]|^ovpn' && preflight
 command -v pgrep >/dev/null && pgrep -x openvpn >/dev/null && preflight
 iptables-save | grep -Eq -- '-j (FLOWOFFLOAD|OFFLOAD)' && preflight
@@ -344,19 +378,9 @@ EOF
     }"
 fi
 
-# Preserve return traffic to inbound WireGuard peers with routes in the main table.
+# Only replies to peer-initiated connections are allowed past the VPN filter.
 # Existing firewall policy still decides which connections may cross those interfaces.
-: > "$state/peer_routes"
-peer_forward=""
-for dev in $peer_interfaces; do
-    ip -4 route show table main dev "$dev" scope link |
-        awk '/^[0-9.]+(\/[0-9]+)? / {print $1, dev}' dev="$dev" >> "$state/peer_routes"
-    peer_forward="$peer_forward
-        iifname { \"br-lan\", \"br-guest\", \"br-iot\" } oifname \"$dev\" meta nfproto ipv4 return"
-done
-while read -r subnet dev; do
-    ip -4 route add "$subnet" dev "$dev" table "$table"
-done < "$state/peer_routes"
+peer_forward=$(install_peer_routes) || preflight
 
 # nft chains have separate ownership and survive a firewall3 reload.
 # Legacy ACCEPTs cannot override a drop in this forwarding hook.

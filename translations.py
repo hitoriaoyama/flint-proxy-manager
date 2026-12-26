@@ -387,9 +387,26 @@ MESSAGES = {
     "VPN-сервер выбран ({0}).": ("A VPN server is selected ({0}).", "已选择 VPN 服务器（{0}）。"),
     "Нужно добавить VPN-сервер.": ("Add a VPN server.", "请添加 VPN 服务器。"),
     "DNS отвечает": ("DNS responds", "DNS 有响应"),
+    "Список доменов на роутере уже актуален.": (
+        "The router’s domain list is already up to date.", "路由器的域名列表已是最新。"),
+    "служба DNS": ("DNS service", "DNS 服务"),
+    "аппаратное ускорение отключено": ("hardware acceleration disabled", "已关闭硬件加速"),
+    "Отсутствует конфигурация активного VPN. Восстанови её из комплекта.": (
+        "The active VPN configuration is missing. Restore it from the recovery kit.", "当前 VPN 配置缺失。请从恢复包还原。"),
+    "Недостающие компоненты маршрутизации восстановлены.": (
+        "Missing routing components were restored.", "缺失的路由组件已恢复。"),
+    "Не удалось вернуть прежние правила межсетевого экрана. Копия осталась на роутере.": (
+        "Could not restore the previous firewall rules. The backup remains on the router.",
+        "无法恢复之前的防火墙规则。备份仍保存在路由器上。"),
     "Для экспорта выбери Windows или Linux.": ("Choose Windows or Linux for export.", "请选择 Windows 或 Linux 作为导出目标。"),
     "Не удалось подтвердить восстановление предыдущего VPN-профиля.": (
         "Could not confirm that the previous VPN profile was restored.", "无法确认先前的 VPN 配置已恢复。"),
+    "VPN-профиль изменился на роутере. Повтори переключение.": (
+        "The VPN profile changed on the router. Retry the switch.", "路由器上的 VPN 配置已更改。请重试切换。"),
+    "Не удалось вернуть предыдущий маршрут. Резервная копия осталась на роутере.": (
+        "Could not restore the previous route. The backup remains on the router.", "无法还原原有路由。备份仍保存在路由器上。"),
+    "Переключение прокси не удалось. Предыдущий маршрут восстановлен.": (
+        "The proxy switch failed. The previous route was restored.", "代理切换失败。已还原原有路由。"),
     "Не удалось обновить правила маршрутизации.": (
         "Could not update the routing rules.", "无法更新路由规则。"),
     "Не удалось вернуть предыдущий скрипт маршрутизации. Копия осталась на роутере.": (
@@ -412,6 +429,9 @@ MESSAGES = {
     "Полный VPN включён.": ("Full VPN is on.", "全局 VPN 已开启。"),
     "HTTPS через прокси работает": ("HTTPS works through the proxy", "代理 HTTPS 测试成功"),
     "HTTPS через прокси не подтверждён": ("HTTPS through the proxy is unverified", "代理 HTTPS 尚未验证"),
+    "Сервер {0} не прошёл контрольный HTTPS-запрос. Прежняя маршрутизация сохранена.": (
+        "The {0} server failed the HTTPS check. The previous routing is still in place.",
+        "{0} 服务器未通过 HTTPS 检查。原有路由保持不变。"),
     "Маршрутизация проверена. {0}": ("Routing verified. {0}", "路由验证通过。{0}"),
     "Маршрутизация пока не подтверждена. {0}": ("Routing is unverified. {0}", "路由尚未验证。{0}"),
     "Не удалось прочитать комплект восстановления от {0}.": (
@@ -560,6 +580,18 @@ MESSAGES = {
     "Серверы берутся из всех сохранённых подписок.": (
         "Servers come from all saved subscriptions.",
         "服务器来自所有已保存的订阅。",
+    ),
+    "Перед каждым замером обновляются все сохранённые подписки.": (
+        "All saved subscriptions are refreshed before each measurement round.",
+        "每轮测速前都会更新所有已保存的订阅。",
+    ),
+    "Обновляю все подписки перед замером…": (
+        "Refreshing all subscriptions before testing servers…",
+        "正在测速前更新所有订阅…",
+    ),
+    "Не удалось запустить обновление подписок. Использую сохранённые серверы.": (
+        "Could not start the subscription refresh. Using cached servers.",
+        "无法启动订阅更新，将使用已缓存的服务器。",
     ),
     "Свернуть в фон": (
         "Minimize to tray",
@@ -989,9 +1021,9 @@ MESSAGES = {
         "Restore routing?",
         "要恢复路由吗？",
     ),
-    "Установить недостающие компоненты из комплекта этого ПК и перезапустить службы DNS и прокси?": (
-        "Install missing components from the kit on this PC and restart the DNS and proxy services?",
-        "要从本机恢复包安装缺少的组件并重启 DNS 和代理服务吗？",
+    "Восстановить недостающие файлы и домены из комплекта этого ПК? Может потребоваться запуск служб или перезапуск DNS.": (
+        "Restore missing files and domains from this PC's recovery kit? Services may need to start or DNS may need to restart.",
+        "要从此电脑的恢复套件还原缺失的文件和域名吗？可能需要启动服务或重启 DNS。",
     ),
     "Идёт проверка…": (
         "Checking…",
@@ -1645,6 +1677,39 @@ MESSAGES = {
         "Unsafe path in archive.",
         "归档文件包含不安全的路径。",
     ),
+    "На роутере уже выполняется восстановление резервной копии.": (
+        "A backup restore is already running on the router.", "路由器正在还原备份。"),
+    "Перед восстановлением резервной копии отключи полный VPN.": (
+        "Turn off Full VPN before restoring a backup.", "还原备份前请关闭全局 VPN。"),
+    "Тип файла или каталога на роутере конфликтует с копией. Восстановление не началось.": (
+        "A file or directory on the router conflicts with the backup. No files were restored.",
+        "路由器上的文件或目录类型与备份冲突。本次未还原文件。"),
+    "Не удалось подготовить файлы и сохранить текущие настройки роутера.": (
+        "Could not stage the backup and save the current router files.", "无法准备备份并保存当前路由器文件。"),
+    "Восстановление прервалось. Прежние файлы возвращены.": (
+        "The restore was interrupted. The previous files were restored.", "还原中断。已恢复原有文件。"),
+    "Файлы маршрутизации изменились. Проверь состояние и повтори восстановление.": (
+        "The routing files changed. Check the router and retry the restore.", "路由文件已更改。请检查路由器状态并重试还原。"),
+    "Файл {0} уже есть на роутере, но не прошёл проверку. Восстановление его не заменило.": (
+        "File {0} already exists on the router and failed validation. It was left in place.", "路由器上的文件 {0} 未通过验证，已保留原文件。"),
+    "Не удалось определить версию маршрутизации на роутере.": (
+        "Could not identify the router's routing setup version.", "无法识别路由器上的路由配置版本。"),
+    "Версия скриптов в комплекте не совпадает с установленной маршрутизацией.": (
+        "The kit's scripts are incompatible with the installed routing setup.", "恢复套件中的脚本与已安装的路由配置不兼容。"),
+    "Настройка firewall конфликтует с восстановлением. Проверь секцию flint_routing и неприменённые изменения.": (
+        "Firewall settings conflict with the restore. Check the flint_routing section and pending changes.",
+        "防火墙设置与还原操作冲突。请检查 flint_routing 配置节以及未应用的更改。"),
+    "Файлы из комплекта восстановлены. Настройка служб не завершена: {0}": (
+        "Files restored from the kit. Service setup did not finish: {0}", "已从套件还原文件。服务设置尚未完成：{0}"),
+    "Не удалось вернуть часть прежних файлов. Копия осталась на роутере в {0}.": (
+        "Some previous files could not be restored. Their backup remains on the router at {0}.",
+        "部分原有文件无法恢复。其备份仍保存在路由器的 {0}。"),
+    "Не удалось записать файлы резервной копии.": (
+        "Could not write the backup files.", "无法写入备份文件。"),
+    "Копия содержит неполный или слишком большой набор файлов.": (
+        "The backup contains an incomplete or oversized set of files.", "备份中的文件不完整或过大。"),
+    "Не удалось получить результат восстановления. Рабочий каталог роутера находится по пути {0}.": (
+        "Could not confirm the restore outcome. Router working directory: {0}.", "无法确认还原结果。路由器工作目录：{0}。"),
     "В архиве отсутствуют настройки сети.": (
         "The archive does not contain network settings.",
         "归档文件缺少网络设置。",
@@ -1885,6 +1950,10 @@ MESSAGES = {
     'Для полного VPN выбери Hysteria 2, VLESS, VMess, Trojan или Shadowsocks.': ('Select a Hysteria 2, VLESS, VMess, Trojan or Shadowsocks server for full VPN.', '请选择 Hysteria 2、VLESS、VMess、Trojan 或 Shadowsocks 服务器。'),
     'Туннель не открыл контрольный HTTPS-сайт. Прежняя маршрутизация сохранена.': ('The tunnel could not reach the HTTPS test site. Previous routing was kept.', '隧道无法连接 HTTPS 测试站点。原路由已保留。'),
     'Не удалось запустить TUN-клиент. Проверь профиль и версию клиента на роутере.': ('The TUN client did not start. Check the profile and client version on the router.', '无法启动 TUN 客户端。请检查配置和路由器上的客户端版本。'),
+    "Обнаружен конфликт с WireGuard на роутере. Проверь другие VPN-клиенты и маршруты по умолчанию.": (
+        "A router WireGuard configuration conflicts with Full VPN. Check other VPN clients and default routes.",
+        "路由器上的 WireGuard 配置与全局 VPN 冲突。请检查其他 VPN 客户端和默认路由。",
+    ),
     'Подключение': ('Connection', '连接'),
     'Состояние Flint 2': ('Flint 2 status', 'Flint 2 状态'),
     'Режим маршрутизации': ('Routing mode', '路由模式'),

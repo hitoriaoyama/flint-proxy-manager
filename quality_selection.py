@@ -84,6 +84,7 @@ class QualitySelection:
         self.challenger = None
         self.rounds = 0
         self.rotation = 0
+        self.eligible = deque(maxlen=REQUIRED_ROUNDS)
 
     def shortlist(self, delays, current):
         ranked = sorted(delays, key=delays.get)
@@ -112,14 +113,17 @@ class QualitySelection:
         score = math.log1p(speed) / (1 + latency / 250) * (len(good) / len(recent)) ** 2
         return speed, latency, failures, len(recent), score
 
+    def candidates(self, current, samples):
+        minimum = self.metrics(current)[-1] * (1 + MIN_ADVANTAGE) if samples.get(current) is not None else 0
+        scores = {key: self.metrics(key)[-1] for key, sample in samples.items()
+                  if key != current and sample is not None}
+        return sorted((key for key, score in scores.items() if score >= minimum), key=scores.get, reverse=True)
+
     def choose(self, current, samples):
         self.record(samples)
-        good = [key for key, value in samples.items() if value is not None]
-        best = max(good, key=lambda key: self.metrics(key)[-1], default=None)
-        if best is not None and current is not None and samples.get(current) is not None:
-            current_score = self.metrics(current)[-1]
-            if best == current or self.metrics(best)[-1] < current_score * (1 + MIN_ADVANTAGE):
-                best = None
+        candidates = self.candidates(current, samples)
+        self.eligible.append((current, frozenset(candidates)))
+        best = next(iter(candidates), None)
         if best is None:
             self.challenger = None
             self.rounds = 0
@@ -129,3 +133,14 @@ class QualitySelection:
             self.challenger = best
             self.rounds = 1
         return best
+
+    def reset_challenger(self):
+        self.challenger = None
+        self.rounds = 0
+        self.eligible.clear()
+
+    def confirmed(self, current, samples):
+        if len(self.eligible) != REQUIRED_ROUNDS:
+            return []
+        return [key for key in self.candidates(current, samples)
+                if all(anchor == current and key in candidates for anchor, candidates in self.eligible)]
