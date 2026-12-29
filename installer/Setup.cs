@@ -7,13 +7,16 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Flint Proxy Manager Setup")]
 [assembly: AssemblyProduct("Flint Proxy Manager")]
-[assembly: AssemblyVersion("1.0.6.0")]
+[assembly: AssemblyVersion("1.0.7.0")]
 
 internal static class Setup
 {
     const string Name = "Flint Proxy Manager";
-    const string Version = "1.0.6";
+    const string Version = "1.0.7";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\FlintProxyManager";
+#if UNINSTALLER
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+#endif
 
     static string InstallPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", Name);
@@ -34,6 +37,12 @@ internal static class Setup
                 return;
             File.Delete(AppPath);
             File.Delete(MenuPath);
+            using (var startup = Registry.CurrentUser.OpenSubKey(RunKey, true))
+            {
+                string command = startup == null ? null : startup.GetValue("FlintProxyManager") as string;
+                if (command != null && command.Equals("\"" + AppPath + "\" --startup", StringComparison.OrdinalIgnoreCase))
+                    startup.DeleteValue("FlintProxyManager", false);
+            }
             Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
             var exitCleanup = new ProcessStartInfo(
                 Path.Combine(Environment.SystemDirectory, "cmd.exe"),

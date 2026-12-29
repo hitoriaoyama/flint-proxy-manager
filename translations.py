@@ -1,6 +1,21 @@
 """English and Simplified Chinese translations keyed by the Russian source text."""
 
 MESSAGES = {
+    "Проверка туннеля каждые {0} с. При сбое резерв подбирается сразу.": (
+        "Tunnel checked every {0} s. A failure triggers an immediate backup search.",
+        "每 {0} 秒检查一次隧道。发生故障时立即查找备用服务器。",
+    ),
+    "Туннель не отвечает. Проверяю резервные серверы…": (
+        "Tunnel unresponsive. Checking backup servers…", "隧道无响应。正在检查备用服务器…",
+    ),
+    "Резерв пока недоступен. Повтор через {0} с.": (
+        "No backup available yet. Retrying in {0} s.", "暂无可用的备用服务器。{0} 秒后重试。",
+    ),
+    "Текущий туннель снова работает.": ("The current tunnel is working again.", "当前隧道已恢复。"),
+    "Переключено на резервный сервер {0}.": ("Switched to backup server {0}.", "已切换到备用服务器 {0}。"),
+    "Автовыбор переключил прокси на резервный сервер после сбоя туннеля.": (
+        "Auto Select switched to a backup server after a tunnel failure.", "隧道故障后，自动选择已切换到备用服务器。",
+    ),
     "Зашифрованное локальное хранилище подписок доступно только в Windows.": (
         "The encrypted subscription store is available only on Windows.",
         "加密订阅存储仅在 Windows 上可用。",
@@ -541,6 +556,29 @@ MESSAGES = {
         "Apply the selected profile",
         "应用选中的配置",
     ),
+    "Threads": ("Threads", "Threads"),
+    "Автозапуск Windows": ("Windows startup", "Windows 自启动"),
+    "Запускать приложение и автовыбор при входе в Windows": (
+        "Launch the app and Auto Select when I sign in to Windows", "登录 Windows 时启动应用和自动选择"),
+    "Используются текущий адрес роутера и параметры вкладки «Автовыбор». Нужны подписка и сохранённый пароль.": (
+        "Uses the current router address and Auto Select settings. Requires a subscription and a saved password.",
+        "使用当前路由器地址和自动选择设置。需要订阅和已保存的密码。"),
+    "Сохранить автозапуск": ("Save startup settings", "保存自启动设置"),
+    "Автозапуск включён.": ("Startup enabled.", "已启用自启动。"),
+    "Автозапуск отключён.": ("Startup disabled.", "已关闭自启动。"),
+    "Не удалось прочитать параметры автозапуска: {0}": (
+        "Could not read startup settings: {0}", "无法读取自启动设置：{0}"),
+    "Для автозапуска подключись к роутеру с включённым «Запомнить пароль».": (
+        "Connect to the router with Remember password enabled to use startup.",
+        "若要使用自启动，请勾选「记住密码」并连接路由器。"),
+    "Укажи адрес и логин роутера.": ("Enter the router address and username.", "请输入路由器地址和用户名。"),
+    "Автовыбор при входе в Windows не запущен. Проверь параметры автозапуска, подписку и сохранённый пароль.": (
+        "Auto Select did not start at sign-in. Check the startup settings, subscription, and saved password.",
+        "登录时未启动自动选择。请检查自启动设置、订阅和已保存的密码。"),
+    "Автозапуск ждёт подключения к роутеру…": (
+        "Waiting for the router at startup…", "自启动正在等待路由器连接…"),
+    "Автозапуск ждёт отключения полного VPN…": (
+        "Startup is waiting for Full VPN to turn off…", "自启动正在等待全局 VPN 关闭…"),
     "Только Discord Voice": (
         "Discord Voice only",
         "仅 Discord 语音",
@@ -1706,6 +1744,12 @@ MESSAGES = {
         "部分原有文件无法恢复。其备份仍保存在路由器的 {0}。"),
     "Не удалось записать файлы резервной копии.": (
         "Could not write the backup files.", "无法写入备份文件。"),
+    "Прежние настройки возвращены. Можно повторить установку.": (
+        "Previous settings were restored. You can retry setup.", "已恢复之前的设置，可以重试安装。"),
+    "Откат завершился не полностью. Копии сохранены на роутере в {0}.": (
+        "Rollback was incomplete. Saved copies are on the router at {0}.", "回滚未完全完成。副本保存在路由器的 {0}。"),
+    "Установленные пакеты оставлены для повторной настройки: {0}.": (
+        "Installed packages were kept for retrying setup: {0}.", "以下已安装的软件包已保留，可用于重试设置：{0}。"),
     "Копия содержит неполный или слишком большой набор файлов.": (
         "The backup contains an incomplete or oversized set of files.", "备份中的文件不完整或过大。"),
     "Не удалось получить результат восстановления. Рабочий каталог роутера находится по пути {0}.": (
@@ -1943,6 +1987,21 @@ MESSAGES = {
     'Не удалось выполнить операцию с полным VPN. Проверь состояние или сделай откат.': ('The full VPN operation failed. Check its status or restore previous routing.', '全局 VPN 操作失败。请检查状态或恢复原路由。'),
     'Из файла WireGuard…': ('From WireGuard file…', '从 WireGuard 文件…'),
     'Через выбранный сервер': ('Use selected server', '使用选中的服务器'),
+    "Выбрать сервер автоматически": ("Select a server automatically", "自动选择服务器"),
+    "Отменить поиск": ("Cancel search", "取消搜索"),
+    "Обновить подписки, выбрать доступный сервер и включить полный VPN? Если не подтвердить подключение в течение 90 секунд, роутер вернёт прежнюю маршрутизацию.": (
+        "Refresh subscriptions, select a reachable server, and enable Full VPN? The router will restore previous routing unless you confirm within 90 seconds.",
+        "要更新订阅、选择可用服务器并启用全局 VPN 吗？如果未在 90 秒内确认，路由器将恢复原路由。"),
+    "Добавь подписку или загрузи профиль для полного VPN.": (
+        "Add a subscription or load a profile that supports Full VPN.", "请添加订阅或加载支持全局 VPN 的配置。"),
+    "Нет доступных серверов для полного VPN.": (
+        "No reachable servers for Full VPN.", "没有可用于全局 VPN 的服务器。"),
+    "Поиск сервера отменён.": ("Server search canceled.", "已取消服务器搜索。"),
+    "Запускаю полный VPN через {0}…": ("Starting Full VPN through {0}…", "正在通过 {0} 启动全局 VPN…"),
+    "Автовыбор полного VPN: {0}": ("Full VPN selected {0}.", "全局 VPN 已选择 {0}。"),
+    "Ни один из проверенных серверов не запустил полный VPN. Прежняя маршрутизация сохранена.": (
+        "None of the tested servers could start Full VPN. Previous routing is intact.",
+        "所有尝试的服务器均未能启动全局 VPN。已保留原路由。"),
     'Для основной, гостевой и IoT-сетей. Импортируй WireGuard .conf или используй сервер, выбранный во вкладке «Серверы». IPv4 и DNS идут через туннель, внешний IPv6 блокируется. Режим действует до отката или перезагрузки роутера.': ('Covers the main, guest and IoT networks. Import a WireGuard .conf or use the selected server from the Servers tab. IPv4 and DNS use the tunnel. Internet IPv6 is blocked. The mode lasts until you roll back or reboot the router.', '涵盖主网络、访客网络和 IoT 网络。可导入 WireGuard .conf，或使用在“服务器”标签页中选中的服务器。IPv4 和 DNS 经过隧道，公网 IPv6 被阻止。恢复原路由或重启后失效。'),
     'Hysteria 2 и Xray передают TCP и UDP, если их поддерживает сервер. Для остальных протоколов IP используй WireGuard.': ('Hysteria 2 and Xray carry TCP and UDP where supported by the server. Use WireGuard for other IP protocols.', 'Hysteria 2 和 Xray 转发服务器支持的 TCP 和 UDP。其他 IP 协议请使用 WireGuard。'),
     'Включить полный VPN для всех локальных сетей через {0}? Если не подтвердить подключение в течение 90 секунд, роутер вернёт прежнюю маршрутизацию.': ('Enable full VPN for all local networks through {0}? The router will restore previous routing unless you confirm within 90 seconds.', '要让所有本地网络通过 {0} 使用全局 VPN 吗？如果未在 90 秒内确认，路由器将恢复原路由。'),

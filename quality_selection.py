@@ -19,9 +19,8 @@ class Sample:
     mbps: float
 
 
-def measure(ssh, profile):
-    """Use a temporary SOCKS client on Flint for the same HTTPS test on every protocol."""
-    port = 24000 + secrets.randbelow(12000)
+def _through_profile(ssh, profile, port, request, *, attempts, timeout):
+    """Run a bounded HTTPS check without touching either live proxy service."""
     if profile["protocol"] == "hysteria2":
         config = {"server": profile["uri"], "socks5": {"listen": f"127.0.0.1:{port}"}}
         start = '/usr/bin/hysteria client -c "$dir/profile.json"'
@@ -50,18 +49,34 @@ cat > "$dir/profile.json"
 if netstat -lnt | grep -q ':{port} '; then exit 1; fi
 {start} </dev/null >/dev/null 2>&1 & pid=$!
 tries=0
-while ! netstat -lnt | grep -q '127.0.0.1:{port} '; do
+while ! netstat -lntp 2>/dev/null | awk -v pid="$pid" '$4 == "127.0.0.1:{port}" && index($NF, pid "/") == 1 {{ok=1}} END {{exit !ok}}'; do
     kill -0 "$pid" 2>/dev/null
     tries=$((tries+1))
-    [ "$tries" -lt 6 ] || exit 1
-    sleep 1
+    [ "$tries" -lt {attempts} ] || exit 1
+    sleep 0.1
 done
-curl -q --noproxy '' --socks5-hostname 127.0.0.1:{port} --connect-timeout 5 --max-time 12 \
+curl -q --noproxy '' --socks5-hostname 127.0.0.1:{port} {request}
+"""
+    return ssh.run_with_input(script, json.dumps(config).encode("utf-8"), timeout=timeout)
+
+
+def reachable(ssh, profile):
+    # Keep recovery probes separate from concurrent latency/throughput listeners.
+    port = 36000 + secrets.randbelow(8000)
+    request = ("-4 --connect-timeout 2 --max-time 3 --fail --silent "
+               "https://1.1.1.1/cdn-cgi/trace | grep -q '^ip='")
+    return _through_profile(ssh, profile, port, request, attempts=20, timeout=9)[0] == 0
+
+
+def measure(ssh, profile):
+    """Use a temporary SOCKS client on Flint for the same HTTPS test on every protocol."""
+    port = 24000 + secrets.randbelow(12000)
+    request = f"""--connect-timeout 5 --max-time 12 \
   --max-filesize {SAMPLE_BYTES} --fail --silent --output /dev/null \
   --write-out '%{{size_download}} %{{time_appconnect}} %{{time_starttransfer}} %{{time_total}}' \
   'https://speed.cloudflare.com/__down?bytes={SAMPLE_BYTES}'
 """
-    code, output, _ = ssh.run_with_input(script, json.dumps(config).encode("utf-8"), timeout=24)
+    code, output, _ = _through_profile(ssh, profile, port, request, attempts=50, timeout=24)
     if code != 0:
         return None
     try:

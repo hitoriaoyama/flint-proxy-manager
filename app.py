@@ -20,6 +20,7 @@ import tkinter as tk
 import uuid
 from localization import LANGUAGES, load_language, save_language, tr
 from guest_tunnel import build_guest_config
+import auto_failover
 import connection_status
 import desktop_ui
 from event_history import EventHistory, MESSAGES as EVENT_MESSAGES
@@ -32,6 +33,7 @@ import routing_bootstrap
 import routing_recovery
 from ctypes import wintypes
 from datetime import datetime, timezone
+from itertools import zip_longest
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -64,6 +66,10 @@ SERVICE_DOMAIN_PRESETS: dict[str, tuple[str, ...]] = {
     "ChatGPT": (
         "chat.com", "chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com",
         "oaistatsig.com", "cdn.openaimerge.com", "challenges.cloudflare.com",
+        "ct.sendgrid.net", "intercom.io", "intercomcdn.com", "cdn.workos.com",
+        "forwarder.workos.com", "frontend-apps-multi-region.workos.com", "setup.workos.com",
+        "images.workoscdn.com", "workos.imgix.net", "humb.apple.com", "js.stripe.com",
+        "o207216.ingest.sentry.io", "o33249.ingest.sentry.io", "rum.browser-intake-datadoghq.com",
     ),
     "Gemini": (
         "gemini.google.com", "accounts.google.com", "apis.google.com", "ogs.google.com",
@@ -75,6 +81,10 @@ SERVICE_DOMAIN_PRESETS: dict[str, tuple[str, ...]] = {
     "X": ("x.com", "twitter.com", "t.co", "twimg.com"),
     "Discord": ("discord.com", "discord.gg", "discord.media", "discordapp.com", "discordapp.net", "discordcdn.com"),
     "WhatsApp": ("whatsapp.com", "whatsapp.net", "wa.me", "whatsappbrand.com"),
+    "Threads": ("threads.com", "threads.net", "threads-cdn.com", "instagram.com", "cdninstagram.com",
+                "fbcdn.net", "fbsbx.com"),
+    "GitHub": ("github.com", "githubusercontent.com", "githubassets.com", "github.io",
+               "ghcr.io", "github-cloud.s3.amazonaws.com"),
 }
 HAPP_LINK_RE = re.compile(r"(?:vless|vmess|trojan|shadowsocks|ss|hysteria2|hy2|socks5?)://[^\s\"']+", re.I)
 
@@ -472,9 +482,7 @@ class RouterSSH:
             "ready=0\n"
             "tries=0\n"
             "while [ $tries -lt 50 ]; do\n"
-            f"  timeout 1 nc 127.0.0.1 {port} </dev/null >/dev/null 2>&1\n"
-            "  connect_status=$?\n"
-            "  if [ \"$connect_status\" -eq 0 ] || [ \"$connect_status\" -eq 124 ]; then ready=1; break; fi\n"
+            f"  if netstat -lntp 2>/dev/null | awk -v pid=\"$pid\" '$4 == \"127.0.0.1:{port}\" && index($NF, pid \"/\") == 1 {{ok=1}} END {{exit !ok}}'; then ready=1; break; fi\n"
             "  if ! kill -0 \"$pid\" 2>/dev/null; then break; fi\n"
             "  sleep 0.1\n"
             "  tries=$((tries + 1))\n"
@@ -482,7 +490,7 @@ class RouterSSH:
             'if [ "$ready" -ne 1 ]; then cat "$dir/probe.log"; exit 1; fi\n'
             "n=0\n"
             "while [ $n -lt 3 ]; do\n"
-            f"  result=$(curl --socks5-hostname 127.0.0.1:{port} --connect-timeout 5 --max-time 10 -k -sS -o /dev/null -w '%{{time_appconnect}}' https://1.1.1.1/cdn-cgi/trace) || exit 1\n"
+            f"  result=$(curl -q --noproxy '' --socks5-hostname 127.0.0.1:{port} --connect-timeout 5 --max-time 10 --fail -sS -o /dev/null -w '%{{time_appconnect}}' https://1.1.1.1/cdn-cgi/trace) || exit 1\n"
             "  printf '%s\\n' \"$result\"\n"
             "  n=$((n + 1))\n"
             "done"
@@ -988,6 +996,18 @@ class ManagerApp:
         desktop_ui.configure(root)
         self.connecting = False
         self.closing = threading.Event()
+        self.startup_retry = None
+        self.startup_preferences = None
+        self.startup_enabled = False
+        self.startup_error = None
+        if os.name == "nt":
+            import windows_startup
+            try:
+                self.startup_enabled = windows_startup.enabled()
+                if self.startup_enabled:
+                    self.startup_preferences = windows_startup.load_options()
+            except OSError as exc:
+                self.startup_error = str(exc)
         self.stats_visible = False
         self.files_loaded = False
         self.ssh: RouterSSH | None = None
@@ -1015,8 +1035,9 @@ class ManagerApp:
         self.folder_request = 0
         self.console_busy = False
 
-        self.host_var = tk.StringVar(value="192.168.8.1")
-        self.user_var = tk.StringVar(value="root")
+        options = self.startup_preferences or {}
+        self.host_var = tk.StringVar(value=options.get("host", "192.168.8.1"))
+        self.user_var = tk.StringVar(value=options.get("user", "root"))
         self.password_var = tk.StringVar()
         self.remember_password_var = tk.BooleanVar(value=False)
         self.status_var = tk.StringVar(value=tr("Не подключено"))
@@ -1071,6 +1092,8 @@ class ManagerApp:
             self.log(tr("Не удалось открыть зашифрованные подписки: {0}", self.subscription_load_error))
         if self.password_load_error:
             self.log(tr("Не удалось открыть сохранённый пароль: {0}", self.password_load_error))
+        if self.startup_error:
+            self.log(tr("Не удалось прочитать параметры автозапуска: {0}", self.startup_error))
         self.tray = None
         if os.name == "nt":
             try:
@@ -1124,21 +1147,22 @@ class ManagerApp:
 
         automatic = ttk.Frame(notebook, padding=12)
         notebook.add(automatic, text=tr("Автовыбор"))
-        self.auto_minutes = tk.StringVar(value="15")
+        options = self.startup_preferences or {}
+        self.auto_minutes = tk.StringVar(value=str(options.get("minutes", 15)))
         modes = ttk.Frame(automatic)
         modes.pack(fill="x", pady=(0, 7))
-        self.auto_mode = tk.StringVar(value="latency")
+        self.auto_mode = tk.StringVar(value=options.get("mode", "latency"))
         self.auto_mode_buttons = []
         for label, value in (("По задержке", "latency"), ("По качеству связи", "quality")):
             button = ttk.Radiobutton(modes, text=tr(label), value=value, variable=self.auto_mode)
             button.pack(side="left", padx=(0, 14))
             self.auto_mode_buttons.append(button)
-        self.auto_follow_voice = tk.BooleanVar(value=True)
+        self.auto_follow_voice = tk.BooleanVar(value=options.get("follow_voice", True))
         voice_button = ttk.Checkbutton(automatic, text=tr("Переключать Discord Voice вместе с основным сервером"),
                                        variable=self.auto_follow_voice)
         voice_button.pack(anchor="w", pady=(0, 7))
         self.auto_mode_buttons.append(voice_button)
-        self.auto_keep_awake = tk.BooleanVar(value=False)
+        self.auto_keep_awake = tk.BooleanVar(value=options.get("keep_awake", False))
         if os.name == "nt":
             awake_button = ttk.Checkbutton(automatic, text=tr("Не переводить ПК в сон во время автовыбора"),
                                            variable=self.auto_keep_awake)
@@ -1148,13 +1172,19 @@ class ManagerApp:
             "Режим качества проверяет скорость и сбои. До 10 МБ тестовых загрузок за цикл."
         )).pack(anchor="w", pady=(0, 7))
 
-        ttk.Label(automatic, text=tr("Интервал после окончания замера, минут")).pack(anchor="w")
-        ttk.Spinbox(automatic, from_=1, to=1440, textvariable=self.auto_minutes, width=8).pack(anchor="w")
-        self.auto_button = ttk.Button(automatic, text=tr("Запустить автовыбор"), command=self.toggle_auto)
-        self.auto_button.pack(anchor="w", pady=6)
+        ttk.Label(automatic, text=tr("Проверка туннеля каждые {0} с. При сбое резерв подбирается сразу.",
+                                     auto_failover.CHECK_SECONDS), wraplength=680).pack(anchor="w", pady=(0, 7))
+        timing = ttk.Frame(automatic)
+        timing.pack(fill="x")
+        ttk.Label(timing, text=tr("Интервал после окончания замера, минут")).pack(side="left")
+        ttk.Spinbox(timing, from_=1, to=1440, textvariable=self.auto_minutes, width=8).pack(side="left", padx=8)
+        controls = ttk.Frame(automatic)
+        controls.pack(fill="x", pady=6)
+        self.auto_button = ttk.Button(controls, text=tr("Запустить автовыбор"), command=self.toggle_auto)
+        self.auto_button.pack(side="left")
+        ttk.Button(controls, text=tr("Свернуть в фон"), command=self.hide_window).pack(side="left", padx=8)
         self.auto_status = tk.StringVar(value=tr("Перед каждым замером обновляются все сохранённые подписки."))
         ttk.Label(automatic, textvariable=self.auto_status, wraplength=720, justify="left").pack(anchor="w")
-        ttk.Button(automatic, text=tr("Свернуть в фон"), command=self.hide_window).pack(anchor="w", pady=6)
         fixed = ttk.LabelFrame(automatic, text=tr("Постоянный сервер для приложений"), padding=8)
         fixed.pack(fill="x", pady=12)
         ttk.Button(fixed, text=tr("Закрепить выбранный во вкладке «Серверы»"), command=self.start_pinned).pack(anchor="w")
@@ -1174,12 +1204,14 @@ class ManagerApp:
         ttk.Button(fixed, text=tr("Открыть Chrome или Edge через постоянный сервер"), command=self.open_pinned_browser).pack(anchor="w")
         ttk.Button(fixed, text=tr("Открыть программу (.exe)…"), command=self.open_pinned_exe).pack(anchor="w")
         ttk.Button(fixed, text=tr("Экспорт туннеля для виртуальной машины…"), command=self.export_guest_tunnel).pack(anchor="w")
-        self.pinned_speed_button = ttk.Button(fixed, text=tr("Проверить скорость постоянного сервера"),
+        pinned_actions = ttk.Frame(fixed)
+        pinned_actions.pack(fill="x", pady=4)
+        self.pinned_speed_button = ttk.Button(pinned_actions, text=tr("Проверить скорость постоянного сервера"),
                                              command=self.check_pinned_speed, state="disabled")
-        self.pinned_speed_button.pack(anchor="w", pady=4)
+        self.pinned_speed_button.pack(side="left")
+        ttk.Button(pinned_actions, text=tr("Отключить постоянный сервер"), command=self.stop_pinned).pack(side="left", padx=8)
         self.pinned_speed_result = tk.StringVar()
         ttk.Label(fixed, textvariable=self.pinned_speed_result, wraplength=680, justify="left").pack(anchor="w")
-        ttk.Button(fixed, text=tr("Отключить постоянный сервер"), command=self.stop_pinned).pack(anchor="w")
 
         sites_tab = ttk.Frame(notebook, padding=10)
         notebook.add(sites_tab, text=tr("Сайты"))
@@ -1352,6 +1384,19 @@ class ManagerApp:
 
         ttk.Button(settings, text=tr("Сохранить"), command=save_selected_language).pack(anchor="w", pady=(10, 4))
         ttk.Label(settings, textvariable=feedback, wraplength=640).pack(anchor="w")
+
+        if os.name == "nt":
+            startup = ttk.LabelFrame(settings, text=tr("Автозапуск Windows"), padding=10)
+            startup.pack(fill="x", pady=(16, 0))
+            self.startup_var = tk.BooleanVar(value=self.startup_enabled)
+            ttk.Checkbutton(startup, text=tr("Запускать приложение и автовыбор при входе в Windows"),
+                            variable=self.startup_var).pack(anchor="w")
+            ttk.Label(startup, wraplength=640, text=tr(
+                "Используются текущий адрес роутера и параметры вкладки «Автовыбор». Нужны подписка и сохранённый пароль."
+            )).pack(anchor="w", pady=6)
+            ttk.Button(startup, text=tr("Сохранить автозапуск"), command=self.save_startup).pack(anchor="w")
+            self.startup_feedback = tk.StringVar()
+            ttk.Label(startup, textvariable=self.startup_feedback, wraplength=640).pack(anchor="w")
 
         self.navigation = desktop_ui.Navigation(shell, notebook)
         footer = ttk.Frame(workspace, style="Page.TFrame")
@@ -1635,6 +1680,14 @@ class ManagerApp:
             self.refresh_events()
 
     def log(self, text: str) -> None:
+        # Errors may echo a URL or a value from a router configuration.
+        text = re.sub(r"(?im)(\b(?:authorization|proxy-authorization)\s*[:=]\s*)[^\r\n]+", r"\1[redacted]", text)
+        text = re.sub(r"(?i)\b(?:https?|vless|vmess|trojan|ss|socks5?|hysteria2|hy2)://[^\s<>\"']+", "[redacted]", text)
+        text = re.sub(
+            r"""(?ix)\b(password|passwd|private_?key|preshared_?key|token|secret|auth|uuid)\b["']?\s*[:=]\s*
+                (?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}]+)""",
+            r"\1=[redacted]", text,
+        )
         self.output.configure(state="normal")
         self.output.insert("end", text.rstrip() + "\n")
         # Keep the transient output bounded even when the app runs for days.
@@ -1947,7 +2000,12 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
         ttk.Label(frame, textvariable=timer_text).pack(anchor="w", pady=(6, 0))
         result_text = tk.StringVar()
         ttk.Label(frame, textvariable=result_text, wraplength=560, justify="left").pack(anchor="w")
+        auto_selection_text = tk.StringVar()
+        ttk.Label(frame, textvariable=auto_selection_text, wraplength=560, justify="left").pack(anchor="w")
         confirm_button = ttk.Button(frame, text=tr("Оставить VPN включённым"))
+        auto_actions = ttk.Frame(frame)
+        auto_actions.pack(fill="x")
+        cancel_search_button = ttk.Button(auto_actions, text=tr("Отменить поиск"))
         timer_job = None
 
         def update_timer(deadline):
@@ -1974,8 +2032,11 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
 
         def run(action, token=None):
             profile = None
+            automatic = action == "auto"
+            starting = automatic or action in ("wireguard", "server")
+            search_cancel = threading.Event()
             exceptions = self.full_vpn_exceptions.get()
-            if action in ("wireguard", "server"):
+            if starting:
                 if self.auto_cancel is not None or self.ping_running:
                     messagebox.showinfo(title, tr("Сначала останови автовыбор или дождись окончания замера."), parent=dialog)
                     return
@@ -1990,27 +2051,60 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                             return
                         profile = full_vpn.read_profile(filename)
                         server_name = "WireGuard"
-                    else:
+                    elif not automatic:
                         server = self.selected_profile()
                         profile = full_vpn.profile_from_server(server)
                         server_name = server["name"]
+                    elif not self.subscriptions and not any(p.get("protocol") in full_vpn.AUTO_PROTOCOLS for p in self.profiles):
+                        raise ValueError(tr("Добавь подписку или загрузи профиль для полного VPN."))
                 except (OSError, ValueError, RuntimeError) as exc:
                     messagebox.showerror(title, str(exc), parent=dialog)
                     return
-                if not messagebox.askyesno(title, tr(
+                prompt = tr(
+                    "Обновить подписки, выбрать доступный сервер и включить полный VPN? "
+                    "Если не подтвердить подключение в течение 90 секунд, роутер вернёт прежнюю маршрутизацию."
+                ) if automatic else tr(
                     "Включить полный VPN для всех локальных сетей через {0}? "
                     "Если не подтвердить подключение в течение 90 секунд, роутер вернёт прежнюю маршрутизацию.", server_name
-                ), parent=dialog):
+                )
+                if not messagebox.askyesno(title, prompt, parent=dialog):
                     return
+                auto_selection_text.set("")
 
             clear_timer()
             for button in buttons.values():
                 button.state(["disabled"])
             exceptions_entry.state(["disabled"])
             confirm_button.pack_forget()
+            result_text.set("")
             dialog.protocol("WM_DELETE_WINDOW", lambda: None)
             status.set(tr("Идёт операция. Дождись завершения…"))
+            if automatic:
+                cancel_search_button.configure(command=search_cancel.set)
+                cancel_search_button.pack(anchor="w", pady=5)
             already_seen = set(self.vpn_expiry_seen)
+
+            def search_servers():
+                if self.subscriptions:
+                    self.refresh_auto_subscriptions(search_cancel, status_var=status)
+                servers = {}
+                sources = [
+                    *(profile for profile in self.profiles if not profile.get("subscription_id")),
+                    *(profile for sub in self.subscriptions for profile in sub.get("profiles", [])),
+                ]
+                for server in sources:
+                    if server.get("protocol") in full_vpn.AUTO_PROTOCOLS:
+                        servers[self.profile_key(server)] = server
+                ranked = []
+                probes = auto_failover.parallel_results(servers.items(), self.latency_probe(ssh, search_cancel),
+                                                        search_cancel, lambda: None)
+                for index, (key, delay) in enumerate(probes, 1):
+                    if search_cancel.is_set() or self.closing.is_set():
+                        return []
+                    self.root.after(0, status.set, tr("Замер {0}/{1}", index, len(servers)))
+                    if delay is not None:
+                        ranked.append((delay, servers[key]))
+                return [server for _, server in sorted(ranked, key=lambda row: row[0])[:full_vpn.AUTO_ATTEMPTS]]
 
             def worker():
                 activation = token
@@ -2020,18 +2114,42 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                 router = None
                 verdict = None
                 error = ""
+                note = ""
+                selected_name = None
                 pending_checks = False
                 events = []
                 try:
-                    if profile is not None:
+                    ranked = search_servers() if automatic else []
+                    if self.closing.is_set():
+                        return
+                    if search_cancel.is_set():
+                        note = tr("Поиск сервера отменён.")
+                    elif automatic and not ranked:
+                        raise RuntimeError(tr("Нет доступных серверов для полного VPN."))
+                    if starting and not note:
                         previous = connection_status.read_router_state(ssh)
+                        if previous.mode != "off":
+                            raise RuntimeError(tr("Полный VPN уже запущен или переключается. Проверь состояние и при необходимости сделай откат."))
                         previous_checks = connection_status.check_internet(ssh.host)
+                        if self.closing.is_set():
+                            return
                         baseline = {
                             "route": connection_status.route_signature(previous),
                             "checks": previous_checks.availability(),
                         }
-                        activation, _ = full_vpn.start(ssh, profile, baseline, exceptions)
-                        events.append(("vpn_pending", activation))
+                        if search_cancel.is_set():
+                            note = tr("Поиск сервера отменён.")
+                        elif automatic:
+                            self.root.after(0, cancel_search_button.pack_forget)
+                            def show_attempt(server):
+                                self.root.after(0, status.set, tr("Запускаю полный VPN через {0}…", server["name"]))
+
+                            activation, server = full_vpn.start_ranked(ssh, ranked, baseline, exceptions, show_attempt)
+                            selected_name = server["name"]
+                        else:
+                            activation, _ = full_vpn.start(ssh, profile, baseline, exceptions)
+                        if activation:
+                            events.append(("vpn_pending", activation))
                     elif action == "confirm":
                         full_vpn.confirm(ssh, token)
                         events.append(("vpn_enabled", token))
@@ -2066,7 +2184,7 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                         events.append((verdict, None))
                 except Exception as exc:
                     error = str(exc)
-                    if profile is not None or action == "confirm":
+                    if starting or action == "confirm":
                         events.append(("vpn_failed", activation))
                     elif action in ("rollback", "rollback_checks") or verdict == "rollback":
                         events.append(("rollback_failed", None))
@@ -2074,11 +2192,13 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                         router = connection_status.read_router_state(ssh)
                     except Exception:
                         router = None
-                self.root.after(0, finish, router, activation, deadline, checks, pending_checks, events, error)
+                if not self.closing.is_set():
+                    self.root.after(0, finish, router, activation, deadline, checks, pending_checks, events, error, note, selected_name)
 
             threading.Thread(target=worker, daemon=True).start()
 
-        def finish(router, token, deadline, checks, pending_checks, events, error):
+        def finish(router, token, deadline, checks, pending_checks, events, error, note, selected_name):
+            cancel_search_button.pack_forget()
             for code, event_id in events:
                 if code == "rollback_timeout":
                     self.vpn_expiry_seen.add(event_id)
@@ -2086,9 +2206,13 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                         continue
                 self.record_event(code, event_id)
             mode = router.mode if router else None
+            if selected_name is not None and mode in ("pending", "active"):
+                auto_selection_text.set(tr("Автовыбор полного VPN: {0}", selected_name))
+            elif mode == "off":
+                auto_selection_text.set("")
             state = states.get(mode, tr("Состояние полного VPN неизвестно."))
             status.set(f"{state}\n{error}" if error else state)
-            results = []
+            results = [note] if note else []
             rollback_result = next((code for code, _ in reversed(events)
                                     if code in ("rollback_ok", "rollback_partial", "rollback_failed")), None)
             if rollback_result:
@@ -2133,8 +2257,9 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
 
         buttons = {}
         for label, action in (("Проверить", "status"), ("Из файла WireGuard…", "wireguard"),
-                              ("Через выбранный сервер", "server"), ("Вернуть прежний режим", "rollback")):
-            button = ttk.Button(actions, text=tr(label), command=lambda a=action: run(a))
+                              ("Через выбранный сервер", "server"), ("Вернуть прежний режим", "rollback"),
+                              ("Выбрать сервер автоматически", "auto")):
+            button = ttk.Button(auto_actions if action == "auto" else actions, text=tr(label), command=lambda a=action: run(a))
             button.pack(side="left", padx=(0, 5))
             buttons[action] = button
         dialog.previous_mode = None
@@ -2455,14 +2580,67 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
 
         threading.Thread(target=prepare, daemon=True).start()
 
-    def connect_router(self) -> None:
+    def save_startup(self):
+        import windows_startup
+        enabled = self.startup_var.get()
+        try:
+            if enabled:
+                if not self.remember_password_var.get() or not RouterPasswordVault.load():
+                    raise ValueError(tr("Для автозапуска подключись к роутеру с включённым «Запомнить пароль»."))
+                if not self.subscriptions:
+                    raise ValueError(tr("Сначала добавь ссылку подписки."))
+                host, user = self.host_var.get().strip(), self.user_var.get().strip()
+                if not host or not user:
+                    raise ValueError(tr("Укажи адрес и логин роутера."))
+                options = {
+                    "host": host, "user": user, "minutes": self.auto_interval(),
+                    "mode": self.auto_mode.get(), "follow_voice": self.auto_follow_voice.get(),
+                    "keep_awake": self.auto_keep_awake.get(),
+                }
+                windows_startup.enable(options)
+                self.startup_preferences = options
+            else:
+                windows_startup.disable()
+                self.cancel_startup_retry()
+        except (OSError, ValueError, RuntimeError) as exc:
+            self.startup_var.set(self.startup_enabled)
+            self.startup_feedback.set("")
+            messagebox.showerror(tr("Автозапуск Windows"), str(exc), parent=self.root)
+            return
+        self.startup_enabled = enabled
+        self.startup_feedback.set(tr("Автозапуск включён.") if enabled else tr("Автозапуск отключён."))
+
+    def start_on_sign_in(self):
+        self.startup_retry = None
+        if not self.startup_enabled or self.connecting or self.closing.is_set():
+            return
+        if not self.startup_preferences or not self.remember_password_var.get() or not self.subscriptions:
+            message = tr("Автовыбор при входе в Windows не запущен. Проверь параметры автозапуска, подписку и сохранённый пароль.")
+            self.status_var.set(message)
+            self.auto_status.set(message)
+            self.log(message)
+            self.restore_window()
+            return
+        self.connect_router(startup=True)
+
+    def cancel_startup_retry(self):
+        if self.startup_retry is not None:
+            self.root.after_cancel(self.startup_retry)
+            self.startup_retry = None
+
+    def connect_router(self, *, startup=False) -> None:
+        self.cancel_startup_retry()
         if self.connecting:
             return
         if self.ping_running:
             messagebox.showinfo(tr("Идёт замер"), tr("Дождись завершения проверки серверов, затем переподключайся."))
             return
-        host, user = self.host_var.get().strip(), self.user_var.get().strip()
-        password, remember = self.password_var.get(), self.remember_password_var.get()
+        if startup:
+            host, user = self.startup_preferences["host"], self.startup_preferences["user"]
+            password, remember = "", True
+        else:
+            host, user = self.host_var.get().strip(), self.user_var.get().strip()
+            password, remember = self.password_var.get(), self.remember_password_var.get()
         self.connecting = True
         self.connect_button.state(["disabled"])
         self.remember_password_button.state(["disabled"])
@@ -2505,7 +2683,15 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                 login_password = password
                 if remember and not login_password:
                     login_password = RouterPasswordVault.load() or ""
-                ssh = RouterSSH(host, user, login_password, trust_prompt=trust)
+                if startup and not login_password:
+                    raise RuntimeError(tr("Для автозапуска подключись к роутеру с включённым «Запомнить пароль»."))
+                ssh = RouterSSH(host, user, login_password, trust_prompt=(lambda *_: False) if startup else trust)
+                if startup and full_vpn.status(ssh) != "off":
+                    ssh.close()
+                    if not self.closing.is_set():
+                        self.root.after(0, finish, None, "", [],
+                                        tr("Автозапуск ждёт отключения полного VPN…"), None, None, True)
+                    return
                 _, engine, _ = ssh.run("if [ -f /opt/proxy-rules/current_engine ]; then cat /opt/proxy-rules/current_engine; fi")
                 _, dnsmasq, _ = ssh.run("if [ -f /etc/dnsmasq.conf ]; then cat /etc/dnsmasq.conf; fi")
                 try:
@@ -2513,7 +2699,7 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                 except (OSError, RuntimeError, paramiko.SSHException):
                     region = None
                 error = None
-                if remember and not self.closing.is_set():
+                if remember and not startup and not self.closing.is_set():
                     try:
                         RouterPasswordVault.save(login_password)
                     except (OSError, RuntimeError) as exc:
@@ -2527,11 +2713,15 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                     ssh.close()
                 if not self.closing.is_set():
                     try:
-                        self.root.after(0, finish, None, "", [], str(exc), None, None)
+                        retry = (startup and paramiko is not None
+                                 and isinstance(exc, (OSError, EOFError, paramiko.SSHException))
+                                 and not isinstance(exc, paramiko.AuthenticationException))
+                        error = tr("Автозапуск ждёт подключения к роутеру…") if retry else str(exc)
+                        self.root.after(0, finish, None, "", [], error, None, None, retry)
                     except (RuntimeError, tk.TclError):
                         pass
 
-        def finish(ssh, engine, domains, error, save_error, region):
+        def finish(ssh, engine, domains, error, save_error, region, retry=False):
             self.connecting = False
             self.connect_button.state(["!disabled"])
             self.remember_password_button.state(["!disabled"])
@@ -2539,6 +2729,17 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                 self.status_var.set(tr("Ошибка подключения"))
                 self.status_badge.configure(bg="#F9E2E1", fg="#982D2B")
                 self.log(error)
+                if startup:
+                    if not self.startup_enabled:
+                        return
+                    if retry:
+                        self.auto_status.set(error)
+                        self.startup_retry = self.root.after(AUTO_SSH_RETRY_SECONDS * 1000, self.start_on_sign_in)
+                    else:
+                        self.auto_status.set(error)
+                        self.restore_window()
+                        messagebox.showerror(tr("Ошибка подключения"), error, parent=self.root)
+                    return
                 messagebox.showerror(tr("Ошибка подключения"), error, parent=self.root)
                 return
             self.ssh = ssh
@@ -2580,6 +2781,8 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
             self.on_page_changed()
             if self.overview_shown and self.window_visible():
                 self.refresh_overview()
+            if startup and self.startup_enabled and self.auto_cancel is None:
+                self.toggle_auto()
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -2593,6 +2796,7 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
             return
         try:
             RouterPasswordVault.delete()
+            self.cancel_startup_retry()
             self.can_reconnect_router = False
             self.log(tr("Сохранённый пароль удалён."))
         except Exception as exc:
@@ -2891,7 +3095,7 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
         if any(item["id"] in self.active_subscription_ids for item in self.subscriptions):
             self.load_cached_subscriptions(self.active_subscription_ids, preserve_profile=preserve_profile)
 
-    def refresh_auto_subscriptions(self, cancel):
+    def refresh_auto_subscriptions(self, cancel, *, status_var=None, tick=None):
         complete = threading.Event()
 
         def begin():
@@ -2908,11 +3112,14 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                     self.log(tr("Не удалось запустить обновление подписок. Использую сохранённые серверы."))
                 complete.set()
 
-        self.root.after(0, self.auto_status.set, tr("Обновляю все подписки перед замером…"))
+        self.root.after(0, (self.auto_status if status_var is None else status_var).set,
+                        tr("Обновляю все подписки перед замером…"))
         self.root.after(0, begin)
         while not cancel.is_set() and not self.closing.is_set():
             if complete.wait(0.2):
                 break
+            if tick is not None:
+                tick()
 
     def use_selected_subscriptions(self) -> None:
         selected = self.selected_subscription_ids()
@@ -2983,6 +3190,15 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
     def profile_key(profile):
         return json.dumps(profile.get("outbound") or profile.get("uri"), sort_keys=True)
 
+    def auto_interval(self):
+        try:
+            interval = int(self.auto_minutes.get())
+        except ValueError:
+            interval = 0
+        if not 1 <= interval <= 1440:
+            raise ValueError(tr("Интервал должен быть от 1 до 1440 минут."))
+        return interval
+
     def toggle_auto(self):
         if self.auto_cancel is not None:
             self.auto_cancel.set()
@@ -2990,9 +3206,7 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
             return
         try:
             ssh = self.ssh if self.can_reconnect_router and self.ssh else self.require_connection()
-            interval = int(self.auto_minutes.get())
-            if not 1 <= interval <= 1440:
-                raise ValueError(tr("Интервал должен быть от 1 до 1440 минут."))
+            interval = self.auto_interval()
             if self.ping_running:
                 raise ValueError(tr("Дождись окончания ручного замера."))
             if not self.subscriptions:
@@ -3009,7 +3223,22 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
         for button in self.auto_mode_buttons:
             button.state(["disabled"])
 
+        def remember(key):
+            if self.auto_current != key:
+                self.auto_current = key
+                self.auto_profile = self.auto_profiles(False).get(key)
+
+        def notify(message):
+            self.root.after(0, self.auto_status.set, message)
+            self.root.after(0, self.log, message)
+
         def switch(key, profile, event):
+            if cancel.is_set() or key not in self.auto_profiles(follow_voice):
+                return False
+            if ssh.run("test ! -e /tmp/flint-full-vpn", timeout=5)[0]:
+                raise RuntimeError(tr("Полный VPN уже запущен или переключается. Проверь состояние и при необходимости сделай откат."))
+            if cancel.is_set():
+                return False
             try:
                 self.switch_general(ssh, profile)
             except (OSError, EOFError, paramiko.SSHException):
@@ -3023,6 +3252,7 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                 if isinstance(exc, ProfileRollbackError):
                     self.auto_current = None
                     self.auto_profile = None
+                    raise
                 self.root.after(0, self.log, tr("Не удалось применить профиль {0}. Автовыбор продолжится.", profile["name"]))
                 self.root.after(0, self.record_event, "proxy_failed")
                 return False
@@ -3030,8 +3260,21 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
             self.auto_current = key
             self.auto_profile = profile
             engine = "hysteria" if profile.get("protocol") == "hysteria2" else "xray"
+            monitor.engine = engine
             self.root.after(0, self.engine_var.set, tr("Основной прокси: {0}", engine))
             return True
+
+        def emergency_switch(key, profile):
+            if not switch(key, profile, "proxy_failover"):
+                return False
+            if quality is not None:
+                quality.reset_challenger()
+            message = tr("Переключено на резервный сервер {0}.", profile["name"])
+            notify(self.sync_auto_voice(ssh, cancel, follow_voice, message))
+            return True
+
+        monitor = auto_failover.Monitor(ssh, cancel, lambda: self.auto_profiles(follow_voice),
+                                        lambda: self.auto_current, remember, emergency_switch, notify)
 
         def run():
             nonlocal ssh, quality
@@ -3045,20 +3288,21 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                         self.root.after(0, self.log, tr("Windows не удалось удержать от сна. Автовыбор запущен."))
                 while not cancel.is_set():
                     try:
-                        ssh.check_connection()
-                        self.refresh_auto_subscriptions(cancel)
+                        monitor.check(force=True)
+                        self.refresh_auto_subscriptions(cancel, tick=monitor.check)
                         if cancel.is_set() or self.closing.is_set():
                             return
-                        result = self.auto_round(ssh, quality, cancel, switch, follow_voice)
+                        result = self.auto_round(ssh, quality, cancel, switch, follow_voice, monitor)
                         if cancel.is_set():
                             return
-                        self.root.after(0, self.auto_status.set, tr("{0} Следующий замер через {1} мин.", result, interval))
+                        if not monitor.down:
+                            self.root.after(0, self.auto_status.set, tr("{0} Следующий замер через {1} мин.", result, interval))
                         deadline = time.monotonic() + interval * 60
                         while (remaining := deadline - time.monotonic()) > 0:
-                            if cancel.wait(min(AUTO_SSH_CHECK_SECONDS, remaining)):
+                            if cancel.wait(min(max(0, monitor.next_check - time.monotonic()), remaining)):
                                 return
                             if time.monotonic() < deadline:
-                                ssh.check_connection()
+                                monitor.check()
                     except connection_errors:
                         if cancel.is_set():
                             return
@@ -3066,6 +3310,8 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                         if replacement is None:
                             return
                         ssh = replacement
+                        monitor.ssh = replacement
+                        monitor.engine = None
                         if quality is not None:
                             quality = quality_selection.QualitySelection()
             except Exception as exc:
@@ -3137,25 +3383,58 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
         self.reset_overview()
         self.on_page_changed()
 
-    def auto_round(self, ssh, quality, cancel, switch, follow_voice):
-        profiles = {self.profile_key(p): p for sub in list(self.subscriptions)
-                    for p in sub.get("profiles", [])
-                    if not follow_voice or p.get("protocol") != "http"}
-        delays = {}
-        probe_errors = (OSError, EOFError, ValueError, RuntimeError, paramiko.SSHException)
-        for index, (key, profile) in enumerate(profiles.items(), 1):
-            if cancel.is_set():
-                return ""
-            self.root.after(0, self.auto_status.set, tr("Замер {0}/{1}", index, len(profiles)))
+    def auto_profiles(self, follow_voice):
+        # Mix providers so even the first recovery batch can use all subscriptions.
+        groups = [sub.get("profiles", []) for sub in list(self.subscriptions)]
+        return {self.profile_key(p): p for row in zip_longest(*groups) for p in row
+                if p and (not follow_voice or p.get("protocol") != "http")}
+
+    @staticmethod
+    def latency_probe(ssh, cancel):
+        def latency(profile):
             try:
-                delays[key] = ssh.measure_proxy_latency(profile)
-            except probe_errors:
+                return ssh.measure_proxy_latency(profile)
+            except (ValueError, RuntimeError):
+                return None
+            except (OSError, EOFError, paramiko.SSHException):
                 if not cancel.is_set():
                     ssh.check_connection()
+                return None
+
+        return latency
+
+    def auto_round(self, ssh, quality, cancel, switch, follow_voice, monitor):
+        profiles = self.auto_profiles(follow_voice)
+        if self.auto_current in profiles:
+            self.auto_profile = profiles[self.auto_current]
+        delays = {}
+        monitor.failed_until = {key: deadline for key, deadline in monitor.failed_until.items()
+                                if key in profiles and deadline > time.monotonic()}
+        results = auto_failover.parallel_results(profiles.items(), self.latency_probe(ssh, cancel),
+                                                 cancel, monitor.check)
+        for index, (key, delay) in enumerate(results, 1):
+            if not monitor.down:
+                self.root.after(0, self.auto_status.set, tr("Замер {0}/{1}", index, len(profiles)))
+            if delay is not None:
+                delays[key] = delay
+                if key not in monitor.ranked:
+                    monitor.ranked.append(key)
+                if monitor.down and key != self.auto_current and monitor.available(key):
+                    monitor.ranked.remove(key)
+                    monitor.ranked.insert(0, key)
         if cancel.is_set():
             return ""
+        monitor.ranked = sorted(delays, key=delays.get)
+        monitor.check(force=True)
+        if monitor.down or cancel.is_set():
+            return ""
+        if time.monotonic() < monitor.hold_until and self.auto_profile and monitor.engine != "off":
+            return tr("Переключено на резервный сервер {0}.", self.auto_profile["name"])
+        delays = {key: value for key, value in delays.items() if monitor.available(key)}
         if quality is not None:
-            result = self.quality_round(ssh, profiles, delays, quality, cancel, switch, follow_voice)
+            result = self.quality_round(ssh, profiles, delays, quality, cancel, switch, follow_voice, monitor)
+            if monitor.down or time.monotonic() < monitor.hold_until:
+                return result
         elif delays:
             result = tr("Серверы ответили, но переключение не удалось. Повторю в следующем цикле.")
             for key in sorted(delays, key=delays.get):
@@ -3167,6 +3446,9 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                     break
         else:
             result = tr("Нет доступных серверов.")
+        return self.sync_auto_voice(ssh, cancel, follow_voice, result)
+
+    def sync_auto_voice(self, ssh, cancel, follow_voice, result):
         if (not cancel.is_set() and follow_voice and self.auto_profile is not None
                 and self.auto_profile.get("protocol") != "http"):
             try:
@@ -3174,7 +3456,7 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                     self.root.after(0, self.record_event, "proxy_discord")
                     self.root.after(0, self.log, tr("Discord Voice обновлён: {0}", self.auto_profile["name"]))
                 result += " " + tr("Discord Voice настроен на выбранный сервер.")
-            except probe_errors:
+            except (OSError, EOFError, ValueError, RuntimeError, paramiko.SSHException):
                 if not cancel.is_set():
                     ssh.check_connection()
                     voice_error = tr("Discord Voice не переключился. Повторю в следующем цикле.")
@@ -3183,7 +3465,7 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                     result += " " + voice_error
         return result
 
-    def quality_round(self, ssh, profiles, delays, quality, cancel, switch, follow_voice=False):
+    def quality_round(self, ssh, profiles, delays, quality, cancel, switch, follow_voice, monitor):
         current = self.auto_current
         # A manually selected server may not belong to a saved subscription.
         # The quality loop can measure it when its profile is still loaded.
@@ -3193,19 +3475,35 @@ test "$(cat /opt/proxy-rules/current_engine)" = {engine}
                 profiles[current] = profile
         candidates = quality.shortlist(delays, current if current in profiles else None)
         samples = {}
-        for index, key in enumerate(candidates, 1):
-            if cancel.is_set():
-                return ""
-            self.root.after(0, self.auto_status.set, tr("Проверяю загрузку {0}/{1}…", index, len(candidates)))
+
+        def download(profile):
             try:
-                samples[key] = quality_selection.measure(ssh, profiles[key])
+                return quality_selection.measure(ssh, profile)
             except (OSError, EOFError, ValueError, RuntimeError, paramiko.SSHException):
                 if not cancel.is_set():
                     ssh.check_connection()
-                samples[key] = None
+                return None
+
+        items = ((key, profiles[key]) for key in candidates)
+        # A single transfer at a time avoids competing for the same bandwidth.
+        for index, (key, sample) in enumerate(auto_failover.parallel_results(
+                items, download, cancel, monitor.check, workers=1), 1):
+            self.root.after(0, self.auto_status.set, tr("Проверяю загрузку {0}/{1}…", index, len(candidates)))
+            samples[key] = sample
+            if monitor.down or self.auto_current != current:
+                break
         if cancel.is_set():
             return ""
+        monitor.check()
+        if monitor.down or self.auto_current != current:
+            quality.reset_challenger()
+            if monitor.down or self.auto_profile is None:
+                return ""
+            return tr("Переключено на резервный сервер {0}.", self.auto_profile["name"])
         challenger = quality.choose(current, samples)
+        good = [key for key, sample in samples.items() if sample is not None]
+        good.sort(key=lambda key: quality.metrics(key)[-1], reverse=True)
+        monitor.ranked = list(dict.fromkeys(good + monitor.ranked))
         if challenger is None:
             if current in profiles and samples.get(current) is not None:
                 name = profiles[current]["name"]
@@ -3997,6 +4295,7 @@ flock -n 5
 
     def close(self) -> None:
         self.closing.set()
+        self.cancel_startup_retry()
         self.can_reconnect_router = False
         self.cancel_overview_timer()
         if self.tray:
@@ -4019,16 +4318,25 @@ def set_auto_keep_awake(enabled: bool) -> bool:
 
 def main() -> None:
     instance = None
+    startup = os.name == "nt" and sys.argv[1:] == ["--startup"]
     try:
         if os.name == "nt":
             from windows_instance import WindowsInstance
             instance = WindowsInstance()
             if not instance.primary:
-                instance.request_restore()
+                if not startup:
+                    instance.request_restore()
                 return
         language = load_language()
         root = tk.Tk()
+        if startup:
+            root.withdraw()
         app = ManagerApp(root, language)
+        if startup:
+            if not app.tray or not app.startup_enabled:
+                root.deiconify()
+            if app.startup_enabled:
+                root.after(0, app.start_on_sign_in)
         if instance:
             def poll_restore():
                 if instance.restore_requested():

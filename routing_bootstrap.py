@@ -51,6 +51,7 @@ ERRORS = {
     "PORTS": "Один из портов прокси на роутере уже занят.",
     "TRANSFER": "Роутер не смог проверить файлы настройки.",
     "PACKAGES": "Не удалось установить штатные пакеты redsocks и ipset.",
+    "SPACE": "Недостаточно свободной памяти в /overlay.",
     "CLIENTS": "Не удалось проверить конфигурации Xray и Discord Voice.",
     "ACCEL": "Не удалось отключить ускорение, несовместимое с правилами маршрутизации.",
     "RULES": "Роутер не смог применить правила маршрутизации.",
@@ -74,7 +75,7 @@ start_service() {{
 """
 
 
-def payload(domains, packages, setup_script):
+def payload(domains, packages, setup_script, *, clients=None):
     xray = {
         "log": {"loglevel": "warning"},
         "inbounds": [{"listen": "127.0.0.1", "port": 10808, "protocol": "socks",
@@ -125,12 +126,13 @@ fi
     with tarfile.open(fileobj=data, mode="w") as archive:
         contents = {f"files/{name}": text.encode("utf-8") for name, text in files.items()}
         contents.update({f"packages/{name}.ipk": blob for name, blob in packages.items()})
+        contents.update({f"clients/{name}": blob for name, blob in (clients or {}).items()})
         contents["domains"] = "".join(f"ipset=/{domain}/ai_proxy\n" for domain in sorted(set(domains))).encode("ascii")
         contents["bootstrap.sh"] = setup_script.encode("utf-8")
         for name, blob in contents.items():
             member = tarfile.TarInfo(name)
             member.size = len(blob)
-            member.mode = 0o755 if name.endswith(".sh") or "/init.d/" in name else 0o600
+            member.mode = 0o755 if name.endswith(".sh") or "/init.d/" in name or name.startswith("clients/") else 0o600
             archive.addfile(member, io.BytesIO(blob))
     return data.getvalue()
 
@@ -235,8 +237,13 @@ def setup(ssh, domains):
     if ssh.run("command -v ipset >/dev/null && test -x /usr/sbin/redsocks && test -x /etc/init.d/redsocks "
                "&& test -s /usr/lib/libevent_core-2.1.so.7 && test -s /etc/redsocks.conf")[0]:
         packages = {name: prepare_package(name, cache_path()) for name in PACKAGES}
-    install_clients(ssh)
-    archive = payload(domains, packages, script)
+    clients = {name: prepare_client(name, cache_path()) for name in CLIENTS
+               if ssh.run(f"test -x /usr/bin/{name}")[0]}
+    archive = payload(domains, packages, script, clients=clients)
+    staged_size = len(archive) + sum(map(len, clients.values())) + 4 * 1024 * 1024
+    code, space, _ = ssh.run("df -Pk /tmp | tail -1 | awk '{print $4}'")
+    if code or not space.strip().isdecimal() or int(space) * 1024 < staged_size:
+        raise RuntimeError(tr("Недостаточно места в ") + "/tmp")
     digest = hashlib.sha256(archive).hexdigest()
     command = f"""set -eu
 umask 077
@@ -248,12 +255,22 @@ if [ "$(sha256sum "$dir/payload.tar" | cut -d ' ' -f1)" != {digest} ]; then
     exit 1
 fi
 tar -xOf "$dir/payload.tar" bootstrap.sh > "$dir/bootstrap.sh"
-/bin/sh "$dir/bootstrap.sh" {digest} < "$dir/payload.tar"
+/bin/sh "$dir/bootstrap.sh" {digest} "$dir/payload.tar"
 """
-    code, out, _ = ssh.run_with_input(command, archive, timeout=150)
-    result = out.strip().splitlines()[-1] if out.strip() else ""
+    code, out, _ = ssh.run_with_input(command, archive, timeout=240)
+    lines = out.splitlines()
+    result = lines[-1].strip() if lines else ""
     if code or result not in {"READY", "REPAIRED"}:
-        raise RuntimeError(tr(ERRORS.get(result, "Не удалось завершить настройку маршрутизации.")))
+        reason = next((line for line in lines if line in ERRORS), "")
+        details = [tr(ERRORS.get(reason, "Не удалось завершить настройку маршрутизации."))]
+        for line in lines:
+            if line == "SETUP_ROLLED_BACK":
+                details.append(tr("Прежние настройки возвращены. Можно повторить установку."))
+            elif line.startswith("ROLLBACK_INCOMPLETE /tmp/flint-bootstrap."):
+                details.append(tr("Откат завершился не полностью. Копии сохранены на роутере в {0}.", line.split(" ", 1)[1]))
+            elif line.startswith("PACKAGES_RETAINED "):
+                details.append(tr("Установленные пакеты оставлены для повторной настройки: {0}.", line.split(" ", 1)[1]))
+        raise RuntimeError("\n".join(details))
     if missing := routing_recovery.missing(ssh, allow_inactive=True, require_voice=False):
         raise RuntimeError(tr("После установки требуется проверить: ") + ", ".join(missing))
     return result.lower()

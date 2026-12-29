@@ -9,13 +9,18 @@ try {
     $source = (Resolve-Path installer/Setup.cs).Path
     $app = 'dist/release-app/flint-proxy-manager.exe'
     $uninstaller = 'build/release-tools/uninstall.exe'
-    $setup = 'dist/release/FlintProxyManager-Setup-1.0.6-x64.exe'
+    $version = '1.0.7'
+    $setup = "dist/release/FlintProxyManager-Setup-$version-x64.exe"
+    $standalone = "dist/release/FlintProxyManager-$version-x64.exe"
     & $compiler /nologo /target:winexe /platform:x64 /define:UNINSTALLER /r:System.Windows.Forms.dll "/out:$uninstaller" $source
     if ($LASTEXITCODE -ne 0) { throw 'Uninstaller build failed' }
     & $compiler /nologo /target:winexe /platform:x64 /r:System.Windows.Forms.dll "/resource:$app,flint-app" "/resource:$uninstaller,flint-uninstall" "/out:$setup" $source
     if ($LASTEXITCODE -ne 0) { throw 'Installer build failed' }
-    $hash = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant()
-    "$hash  $(Split-Path -Leaf $setup)" | Set-Content -LiteralPath "$setup.sha256" -Encoding ascii
+    Copy-Item -LiteralPath $app -Destination $standalone -Force
+    foreach ($artifact in @($setup, $standalone)) {
+        $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$hash  $(Split-Path -Leaf $artifact)" | Set-Content -LiteralPath "$artifact.sha256" -Encoding ascii
+    }
 }
 finally {
     Pop-Location

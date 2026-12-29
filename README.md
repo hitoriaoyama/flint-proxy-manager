@@ -6,7 +6,7 @@ Happ remains the profile source; this is a companion app, not a plugin inside Ha
 
 ## Windows installer
 
-Download the x64 setup from [GitHub Releases](https://github.com/hitoriaoyama/flint-proxy-manager/releases/latest). The installer includes Python and the app dependencies. It installs for the current Windows user and adds a Start menu shortcut. Close any running copy from the notification area before updating.
+Download the Windows x64 build from [GitHub Releases](https://github.com/hitoriaoyama/flint-proxy-manager/releases/latest). Choose the file with `Setup` in its name to install for the current user and add a Start menu shortcut. The other `.exe` runs without installation. Both include Python and the app dependencies. Close any running copy from the notification area before updating.
 
 ## Run from source
 
@@ -75,7 +75,7 @@ The **Connection** page shows the routing mode, the active proxy or tunnel type,
 - **Protocol toggle:** **Apply selected profile** selects the chosen Xray-compatible or Hysteria 2 server. **Switch to the current Hysteria profile** returns to the Hysteria profile currently stored on the router.
 - **Domain list:** updates only `ai_proxy` domain entries in `/etc/dnsmasq.conf`, then validates and restarts dnsmasq. Domains resolve into the existing `ai_proxy` ipset and use the current general proxy engine. Use **Add YouTube domains** to include the main video, API, and image domains, then apply the list. Use **Add .jp zone** to add the entire Japanese domain suffix, including .co.jp. Changing YouTube hosts under `*.googlevideo.com` and `*.youtube.com` are normalized to their stable parent domains.
 
-The **Sites** page includes domain presets for ChatGPT, Gemini, Claude, X, Discord, and WhatsApp. After restoring routing on a reset router, use the service buttons or **Add all presets**, then click **Apply list to router**. The presets merge with your existing domain list. Discord Voice has its own routing configuration.
+The **Sites** page includes domain presets for ChatGPT, Gemini, Claude, X, Discord, WhatsApp, Threads, and GitHub. The Threads preset includes threads.com, threads.net, and shared Instagram media domains. The GitHub preset covers the website, HTTPS Git, release downloads, Pages, and GitHub Packages. Use the service buttons or **Add all presets**, then click **Apply list to router**. The presets merge with your existing domain list. Discord Voice has its own routing configuration.
 
 ## Ping and best server
 
@@ -93,6 +93,8 @@ After connecting over SSH, open **Routing Setup**. The app lists any missing com
 
 On a stock Flint 2 running GL.iNet 4.9.x, connect over SSH as root and click **Set up router**. The app installs verified ARM64 clients, installs missing redsocks and ipset packages, and prepares DNS, selective routing, and service startup. The firmware must provide dnsmasq with ipset, TUN, and WireGuard support. The app disables hardware acceleration and briefly restarts DNS during setup. Choose an available server in the setup window to activate routing and test the proxy. You can also choose a server later under **Servers**. The setup window reports component readiness, server selection, and the DNS and HTTPS probe results separately.
 
+If setup fails, the router attempts to restore the previous settings and remove proxy client files added in that operation. Packages installed through the firmware package manager are retained so setup can be retried. The setup window names any retained packages and shows where saved files are kept if rollback is incomplete.
+
 **Download Xray and Hysteria 2 to PC** caches verified client and package files. With these files cached, the PC can perform setup over SSH while the router has no external internet connection. Run **Set up router** again to check an existing installation or repair missing components installed by the app. Existing VPN profiles and domain rules are retained. **Restore from recovery kit** adds missing saved domains to the current list and can recover a missing active VPN profile. The router restores missing files as a group and rolls back that group if a file cannot be written. Service activation follows as a separate step, so you can retry it with the recovered files in place. The setup window shows the kit's date and how many domains it can restore.
 
 After a factory reset, set an administrator password, connect over SSH, and click **Set up router**. If you have a compatible kit, click **Restore from recovery kit** to recover saved domains. To restore missing service files and saved proxy profiles from a kit, use **Restore from recovery kit** before running the new setup. The kit is tied to the same GL-MT6000, firmware version, and Windows account. Configure Wi-Fi and WAN separately. If the router's SSH host key changed after the reset, verify the new fingerprint through a trusted connection before updating its entry in `known_hosts`.
@@ -108,11 +110,17 @@ After a factory reset, set an administrator password, connect over SSH, and clic
 
 With **Remember password** enabled for the connection, both Auto Select modes use the password from Windows' encrypted storage to reconnect after an SSH interruption. Select **Keep the PC awake during Auto Select** to prevent idle sleep while either mode runs. The screen can turn off normally. If the PC enters sleep manually or through a lid action, Auto Select can resume after the PC wakes.
 
-Both Auto Select modes refresh all saved subscriptions before each round, including the first. If a subscription cannot be refreshed, the app uses its last cached list and checks servers from the other subscriptions as usual.
+Both Auto Select modes refresh all saved subscriptions before each scheduled round, including the first. If a subscription cannot be refreshed, the app uses its last cached list. Up to three latency probes run in parallel. Download tests still run one at a time.
+
+While Auto Select runs, the app checks HTTPS through the active router SOCKS listener about every 10 seconds, including during subscription updates and measurements. If both Cloudflare and Google fail, the app immediately checks cached alternatives, preferring recent winners. It tests up to six per batch, two at a time. A replacement must pass an isolated HTTPS check and the original tunnel must still be down. If none works, it retries after 15 seconds. SSH interruptions use the separate router reconnect logic.
+
+After an emergency switch, scheduled changes pause for two minutes and the failed profile is deprioritized for five minutes. Another outage can still trigger failover during this time. The event log records the switch. **Switch Discord Voice with the main server** also applies to emergency switches. Monitoring requires the Windows app to be running and awake. It covers the general selective proxy, not Full VPN, pinned servers or UDP availability.
+
+To start Auto Select whenever you sign in to Windows, connect with **Remember password** enabled, add a subscription, and choose your mode and interval. In **Settings → Windows startup**, enable **Launch the app and Auto Select when I sign in to Windows** and click **Save startup settings**. The app opens in the notification area, uses the saved SSH password, and retries if the router is temporarily unavailable. It waits if Full VPN is active. Save the startup settings again after changing the router address or Auto Select options.
 
 In **Auto Select**, choose **By connection quality** and set the interval between rounds. After refreshing subscriptions, the app probes server latency and measures downloads through up to five profiles on Flint 2, including the current profile when known. A rotating candidate gives other reachable servers a chance to be measured. Each transfer downloads 2 MB over HTTPS from Cloudflare.
 
-The app ranks servers by median download speed and connection delay, with a penalty for failed transfers in the last five measured samples per server. It keeps a working current server unless the challenger has a score at least 15% higher. The same candidate must win two consecutive rounds before any switch. If no download succeeds, the app keeps the current server. The event log records why the general proxy switched. These measurements cover the route from the router through the proxy to the test site.
+The app ranks servers by median download speed and connection delay, with a penalty for failed transfers in the last five measured samples per server. It keeps a working current server unless the challenger has a score at least 15% higher. The same candidate must win two consecutive rounds for a scheduled quality switch. If no download succeeds, the app keeps the current server. The event log records why the general proxy switched. These measurements cover the route from the router through the proxy to the test site.
 
 ## Diagnose a slow pinned server
 
@@ -140,6 +148,7 @@ The guest connects directly to the exported server and keeps that profile when F
 1. Connect the app to Flint 2 over its local network and open **Full VPN…**.
    - To send selected destinations directly, enter domains or suffixes such as `.ru` in **Direct access outside Full VPN** before starting the tunnel. Separate entries with spaces or commas. To edit the list during an active session, restore previous routing and start again.
    - Choose **From WireGuard file…** to import a single-peer WireGuard profile with an IPv4 interface address and `0.0.0.0/0` in AllowedIPs.
+   - Choose **Select a server automatically** to refresh saved subscriptions and measure compatible profiles from Flint 2. A failed refresh uses the cached profiles. The app ranks servers by latency and can try up to three candidates if a TUN client cannot start or pass the router's HTTPS check. Each retry requires verified cleanup of the previous attempt. Automatic selection runs when you start Full VPN. Confirmation and rollback use the same controls as manual activation.
    - Choose **Use selected server** to start a separate Xray TUN client on the router with the profile selected in **Servers**. For a Hysteria 2 profile, Xray uses a separate Hysteria 2 client on the router over a loopback SOCKS port. VLESS, VMess, Trojan and Shadowsocks profiles use Xray directly. This requires a working TUN device and the corresponding clients installed on the router. WireGuard support does not require either proxy client.
 2. The router probes the tunnel before changing client routing. The app checks internet access from this PC and offers to keep the new mode. If confirmation does not reach the router within 90 seconds, it restores previous routing.
 3. Choose **Restore previous routing** to turn the mode off. A router reboot also restores ordinary routing. Closing the app after confirmation leaves the mode on.

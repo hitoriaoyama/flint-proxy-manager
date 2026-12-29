@@ -17,6 +17,14 @@ from localization import tr
 STATE = "/tmp/flint-full-vpn"
 SCRIPT = Path(__file__).with_name("full_vpn_router.sh")
 HYSTERIA_SOCKS_PORT = 19884
+AUTO_PROTOCOLS = frozenset({"hysteria2", "vless", "vmess", "trojan", "shadowsocks"})
+AUTO_ATTEMPTS = 3
+
+
+class OperationError(RuntimeError):
+    def __init__(self, marker, message):
+        super().__init__(message)
+        self.marker = marker
 
 def parse_exceptions(text):
     """Convert domain and zone suffixes into dnsmasq-compatible names."""
@@ -128,7 +136,7 @@ def profile_from_server(server):
             "protocol": "socks",
             "settings": {"servers": [{"address": "127.0.0.1", "port": HYSTERIA_SOCKS_PORT}]},
         }
-    elif protocol in {"vless", "vmess", "trojan", "shadowsocks"}:
+    elif protocol in AUTO_PROTOCOLS:
         engine = "xray"
         outbound = deepcopy(server["outbound"])
     else:
@@ -156,7 +164,7 @@ def _run(result):
             "CHANGED": "Не удалось подтвердить режим. Проверь состояние и при необходимости сделай откат.",
         }
         marker = out.strip().splitlines()[-1] if out.strip() else ""
-        raise RuntimeError(tr(messages.get(marker, "Не удалось выполнить операцию с полным VPN. Проверь состояние или сделай откат.")))
+        raise OperationError(marker, tr(messages.get(marker, "Не удалось выполнить операцию с полным VPN. Проверь состояние или сделай откат.")))
     return out.strip()
 
 
@@ -202,6 +210,20 @@ exec /bin/sh {STATE}/manage start {shlex.join([token, profile.address, profile.d
 '''
     address = _run(ssh.run_with_input(installer, payload, timeout=60))
     return token, str(IPv4Address(address.splitlines()[-1]))
+
+
+def start_ranked(ssh, servers, baseline, exceptions, before_attempt):
+    """Try another server only after the router confirms cleanup of the failed one."""
+    for server in servers:
+        before_attempt(server)
+        try:
+            token, _ = start(ssh, profile_from_server(server), baseline, exceptions)
+        except OperationError as exc:
+            if exc.marker not in {"PROBE", "ENGINE"} or not rules_removed(ssh):
+                raise
+        else:
+            return token, server
+    raise RuntimeError(tr("Ни один из проверенных серверов не запустил полный VPN. Прежняя маршрутизация сохранена."))
 
 
 def confirm(ssh, token):
