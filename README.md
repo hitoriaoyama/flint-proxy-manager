@@ -4,6 +4,10 @@ A small Windows companion app for the Flint 2 router. It imports Happ links and 
 
 Happ remains the profile source; this is a companion app, not a plugin inside Happ. In Happ, swipe right on the server entry, tap the purple arrow, then choose **Copy to Clipboard** or **JSON**. Paste a supported individual link, subscription URL, or Xray JSON object/array. Happ documents link formats in its [protocol guide](https://www.happ.su/main/dev-docs/examples-of-links-and-parameters) and sharing steps in its [configuration sharing guide](https://www.happ.su/main/faq/share-configuration). Encrypted `happ://crypto...` subscriptions are not decoded; standard unencrypted subscriptions are supported. Shadowsocks plugin parameters and unsupported VMess transports are rejected with an error.
 
+## Android preview
+
+[Download the Android 0.1.0 APK and checksum](https://github.com/hitoriaoyama/flint-proxy-manager/releases/tag/android-v0.1.0) for Android 8 or later. This preview manages Auto Select on a Flint 2 with selective routing already configured. It has a Russian interface. Run Auto Select on one device at a time. See the [Android setup guide](android/README.md) for SSH pairing, subscriptions and background startup.
+
 ## Windows installer
 
 Download the Windows x64 build from [GitHub Releases](https://github.com/hitoriaoyama/flint-proxy-manager/releases/latest). Choose the file with `Setup` in its name to install for the current user and add a Start menu shortcut. The other `.exe` runs without installation. Both include Python and the app dependencies. Close any running copy from the notification area before updating.
