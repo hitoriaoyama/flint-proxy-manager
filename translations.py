@@ -683,6 +683,10 @@ MESSAGES = {
         "Paste from clipboard",
         "从剪贴板粘贴",
     ),
+    "Вставляй по одной ссылке подписки.": (
+        "Paste one subscription URL at a time.",
+        "请每次粘贴一个订阅链接。",
+    ),
     "Добавить": (
         "Add",
         "添加",

@@ -87,7 +87,9 @@ After importing servers and connecting to the router, click **Test latency and s
 
 Subscription URLs and cached server profiles are saved on the PC in `%APPDATA%\FlintProxyManager\subscriptions.dpapi`, encrypted with Windows DPAPI for the current Windows account. A saved router password is stored separately in `%APPDATA%\FlintProxyManager\router-password.dpapi`, also encrypted with DPAPI. Selected proxy credentials are stored in the router config with root-only permissions (`0600`).
 
-Add subscriptions in the **Subscriptions** tab. Keep several at once, update selected subscriptions or all of them, then select subscriptions and click **Show servers from selected subscriptions**. Cached server lists remain available offline until refreshed. Removing a subscription also removes its local cached profiles.
+In **Subscriptions**, copy one subscription URL, click **Paste from clipboard** and then **Add**. Both **Subscriptions** and **Servers** support Ctrl+V, Shift+Insert and right-click paste. Pasting alone does not save or fetch a subscription.
+
+Keep several subscriptions at once, update selected subscriptions or all of them, then select subscriptions and click **Show servers from selected subscriptions**. Cached server lists remain available offline until refreshed. Removing a subscription also removes its local cached profiles.
 
 Xray profiles are validated by the router's Xray binary before replacing the active config. Hysteria 2 keeps the existing router-side listeners. The app restores the previous profile if startup or the routing switch fails.
 

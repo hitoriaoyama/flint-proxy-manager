@@ -1,7 +1,9 @@
 """Theme and sidebar for the desktop app."""
 
 import tkinter as tk
-from tkinter import font, ttk
+from tkinter import font, messagebox, ttk
+
+from localization import tr
 
 PAGE = "#F2F5FA"
 SURFACE = "#FFFFFF"
@@ -10,6 +12,52 @@ MUTED = "#496078"
 BORDER = "#CFD9E7"
 ACCENT = "#2456C5"
 SIDEBAR = "#10213A"
+
+
+def bind_link_paste(field: ttk.Entry | tk.Text):
+    """Share paste handling between shortcuts, the context menu and a button."""
+    def paste(_event=None):
+        try:
+            value = field.clipboard_get().replace("\r\n", "\n").replace("\r", "\n")
+        except tk.TclError:
+            value = ""
+        if not value.strip():
+            messagebox.showinfo(tr("Вставить из буфера"), tr("В буфере обмена нет текста."), parent=field)
+            return "break"
+        field.focus_set()
+        if isinstance(field, tk.Text):
+            selection = field.tag_ranges("sel")
+            if selection:
+                field.mark_set("insert", selection[0])
+                field.delete(*selection)
+            field.insert("insert", value)
+            field.see("insert")
+        else:
+            value = value.strip()
+            if "\n" in value:
+                messagebox.showinfo(tr("Проверь ссылку"), tr("Вставляй по одной ссылке подписки."), parent=field)
+                return "break"
+            if field.selection_present():
+                start = field.index("sel.first")
+                field.delete(start, "sel.last")
+                field.icursor(start)
+            field.insert("insert", value)
+            field.xview("insert")
+        return "break"
+
+    def shortcut(event):
+        # Windows sends VK_V even when the active keyboard layout produces М.
+        if event.keycode == 0x56:
+            return paste()
+
+    menu = tk.Menu(field, tearoff=False)
+    menu.add_command(label=tr("Вставить из буфера"), command=paste, accelerator="Ctrl+V")
+    field.bind("<Button-3>", lambda e: menu.tk_popup(e.x_root, e.y_root))
+    field.bind("<<Paste>>", paste)
+    field.bind("<Shift-Insert>", paste)
+    if field.tk.call("tk", "windowingsystem") == "win32":
+        field.bind("<Control-KeyPress>", shortcut)
+    return paste
 
 
 def configure(root):

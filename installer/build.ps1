@@ -9,7 +9,7 @@ try {
     $source = (Resolve-Path installer/Setup.cs).Path
     $app = 'dist/release-app/flint-proxy-manager.exe'
     $uninstaller = 'build/release-tools/uninstall.exe'
-    $version = '1.0.7'
+    $version = '1.0.8'
     $setup = "dist/release/FlintProxyManager-Setup-$version-x64.exe"
     $standalone = "dist/release/FlintProxyManager-$version-x64.exe"
     & $compiler /nologo /target:winexe /platform:x64 /define:UNINSTALLER /r:System.Windows.Forms.dll "/out:$uninstaller" $source
